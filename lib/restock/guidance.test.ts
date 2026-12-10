@@ -485,11 +485,11 @@ describe("dashboard restock guidance integration", () => {
 
     expect(reorderSection).toContain('const recommendationStartDay = "2026-06-01"')
     expect(reorderSection).toContain("const recommendationEndDay = getJakartaDateOnly(new Date())")
-    expect(reorderSection).toContain(".lte(\"order_date\", endDateInclusive)")
+    expect(reorderSection).toContain('.gte("entry_date", recommendationStartDay)')
     expect(reorderSection).not.toContain('const recommendationEndDay = "2026-06-04"')
   })
 
-  it("expects reorder recommendations to expand configured bundles into component sales", async () => {
+  it("expects reorder recommendations to read sales velocity from the ledger", async () => {
     const fs = await import("node:fs/promises")
     const ordersSource = await fs.readFile("lib/actions/orders.ts", "utf8")
     const reorderSection = ordersSource.slice(
@@ -497,11 +497,10 @@ describe("dashboard restock guidance integration", () => {
       ordersSource.indexOf("/**", ordersSource.indexOf("export async function getReorderRecommendations")),
     )
 
-    expect(ordersSource).toContain('import { buildEffectiveUnitsBySku } from "@/lib/restock/effective-units"')
-    expect(reorderSection).toContain('from("bundle_compositions")')
-    expect(reorderSection).toContain('select("bundle_sku, component_sku, quantity")')
-    expect(reorderSection).toContain("buildEffectiveUnitsBySku")
-    expect(reorderSection).not.toContain("const bundleSales")
+    expect(ordersSource).toContain('import { buildLedgerSalesUnitsBySku } from "@/lib/restock/ledger-sales-units"')
+    expect(reorderSection).toContain('select("id, entry_date, sku, movement_type, quantity")')
+    expect(reorderSection).toContain("buildLedgerSalesUnitsBySku")
+    expect(reorderSection).not.toContain('from("bundle_compositions")')
   })
 
   it("expects the dashboard to render the computed lead-time label", async () => {

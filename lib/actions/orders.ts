@@ -20,7 +20,7 @@ import {
 } from "@/lib/restock/guidance"
 import { calculateInStockDays } from "@/lib/restock/in-stock-days"
 import { isSettledOrderStatus } from "@/lib/orders/settled-status"
-import { buildEffectiveUnitsBySku } from "@/lib/restock/effective-units"
+import { buildLedgerSalesUnitsBySku } from "@/lib/restock/ledger-sales-units"
 import { triggerNotificationSender } from "@/lib/notifications/trigger-sender"
 import {
   buildDailySalesSummary,
@@ -1242,7 +1242,6 @@ export async function getReorderRecommendations() {
   const recommendationEndDay = getJakartaDateOnly(new Date())
   const startDate = new Date(`${recommendationStartDay}T00:00:00.000Z`)
   const endDate = new Date(`${recommendationEndDay}T00:00:00.000Z`)
-  const endDateInclusive = `${recommendationEndDay}T23:59:59.999Z`
   const days = Math.max(1, Math.floor((endDate.getTime() - startDate.getTime()) / 86400000) + 1)
 
   const configSkus = Array.from(new Set(RESTOCK_GUIDANCE_CONFIG.map((config) => config.sku)))
@@ -1306,57 +1305,26 @@ export async function getReorderRecommendations() {
     samples: allShipmentSamples.filter((sample) => guidanceSkus.includes(sample.sku)),
     productNamesBySku,
   })
-  const { data: bundleCompositions } = guidanceSkus.length === 0
-    ? { data: [] as Array<{ bundle_sku: string; component_sku: string; quantity: number }> }
-    : await supabase
-      .from("bundle_compositions")
-      .select("bundle_sku, component_sku, quantity")
-      .in("component_sku", guidanceSkus)
-  const compositionRows = (bundleCompositions || []) as Array<{
-    bundle_sku: string
-    component_sku: string
-    quantity: number
-  }>
-  // Keep Bundle-Cervi as a legacy fallback if it has no configured composition.
-  const targetSkus = Array.from(new Set([
-    ...guidanceSkus,
-    ...compositionRows.map((composition) => composition.bundle_sku),
-    "Bundle-Cervi",
-  ]))
-
-  const [{ data: orders }, { data: stockRows }, { data: ledgerRows }] = await Promise.all([
-    fetchAllRows(() => supabase
-      .from("orders")
-      .select("id, order_date, order_line_items!inner(quantity, pack_size, selling_price, sku)")
-      .in("status", ["paid", "shipped"])
-      .gte("order_date", startDate.toISOString())
-      .lte("order_date", endDateInclusive)
-      .in("order_line_items.sku", targetSkus)
-      .order("id")),
+  const [{ data: stockRows }, { data: ledgerRows }] = await Promise.all([
     supabase
       .from("stock_on_hand")
       .select("sku, current_stock")
       .in("sku", guidanceSkus),
     fetchAllRows(() => supabase
       .from("inventory_ledger")
-      .select("id, entry_date, sku, quantity")
+      .select("id, entry_date, sku, movement_type, quantity")
       .in("sku", guidanceSkus)
       .gte("entry_date", recommendationStartDay)
       .lte("entry_date", recommendationEndDay)
       .order("id")),
   ])
 
-  const effectiveUnits = buildEffectiveUnitsBySku({
+  // Velocity comes from the ledger, which records the colour actually shipped,
+  // so later kit composition changes do not rewrite past sales.
+  const salesUnits = buildLedgerSalesUnitsBySku(
     guidanceSkus,
-    lineItems: (orders || []).flatMap((order) => (order as any).order_line_items || []),
-    bundleCompositions: compositionRows,
-    legacyBundleMappings: [
-      {
-        bundleSku: "Bundle-Cervi",
-        componentSkus: ["Cervi-001", "Calmi-001"],
-      },
-    ],
-  })
+    (ledgerRows || []) as Array<{ sku: string; movement_type: string; quantity: number }>,
+  )
 
   const stockBySku = new Map(
     ((stockRows || []) as Array<{ sku: string; current_stock: number }>).map((row) => [
@@ -1376,7 +1344,7 @@ export async function getReorderRecommendations() {
   }
 
   const recommendations = routeConfigs.map((config) => {
-    const unitsSold = effectiveUnits.get(config.sku) || 0
+    const unitsSold = salesUnits.get(config.sku) || 0
     const inStockDays = calculateInStockDays({
       currentStock: stockBySku.get(config.sku) || 0,
       startDate: recommendationStartDay,
