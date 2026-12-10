@@ -7,6 +7,7 @@ export type KpiBaseSku = (typeof KPI_BASE_SKUS)[number]
 // pillow case) is an accessory, not a Cervi variant, so it stays excluded.
 export const KPI_VARIANT_SKUS: Record<string, KpiBaseSku> = {
   "Lumi-002": "Lumi-001", // LumiCloud Apricot
+  "Calmi-002": "Calmi-001", // CalmiCloud White
 }
 
 const KPI_BASE_SKU_SET = new Set<string>(KPI_BASE_SKUS)
