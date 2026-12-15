@@ -9,12 +9,15 @@ type Call = { method: string; name: string; params: Params }
 
 function setup(respond: (name: string, params: Params) => unknown) {
   const calls: Call[] = []
+  const log: string[] = []
   const request = async (method: "GET" | "POST", path: string, _auth: unknown, options: { params?: Params } = {}) => {
     const name = path.replace("/api/v2/", "")
     calls.push({ method, name, params: options.params ?? {} })
+    log.push("call")
     return respond(name, options.params ?? {}) as Record<string, unknown>
   }
-  return { calls, client: createInsightsClient({ request }, auth) }
+  const pause = async () => void log.push("wait")
+  return { calls, log, client: createInsightsClient({ request }, auth, pause) }
 }
 
 const range = (n: number, from = 1) => Array.from({ length: n }, (_, i) => i + from)
@@ -135,6 +138,15 @@ describe("ads", () => {
         adType: "manual", biddingMethod: "auto", dailyBudget: 150000,
       }))
     )
+  })
+})
+
+describe("pace", () => {
+  it("waits between calls, not before the first", async () => {
+    const { log, client } = setup(() => ({ response: [] }))
+    await client.getCampaignAdDays(range(130), "2026-12-01", "2026-12-02")
+    await client.getShopAdDays("2026-12-01", "2026-12-02")
+    expect(log).toEqual(["call", "wait", "call", "wait", "call"])
   })
 })
 

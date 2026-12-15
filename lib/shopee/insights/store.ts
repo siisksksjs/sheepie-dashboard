@@ -1,0 +1,222 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
+
+import type { AdDay, AdMetrics, Campaign, CampaignDay, Keyword, Listing, Review } from "./client"
+
+export type RunResult = { status: "ok" | "failed" | "skipped"; message?: string; cursor?: unknown }
+
+/** Reads and writes the insights tables. Every save is an upsert, so running a job twice is safe. */
+export interface InsightsStore {
+  saveCampaigns(rows: Campaign[], seenAt: Date): Promise<void>
+  saveCampaignDays(rows: CampaignDay[]): Promise<void>
+  saveShopAdDays(rows: AdDay[]): Promise<void>
+  /** `autoTopUp` is null when that setting was not read. */
+  saveBalance(readAt: Date, balance: number, autoTopUp: boolean | null): Promise<void>
+  saveListings(date: string, rows: Listing[]): Promise<void>
+  /** `added` counts reviews that were not stored before. */
+  saveReviews(rows: Review[]): Promise<{ added: number }>
+  saveKeywords(week: string, itemId: number, rows: Keyword[]): Promise<void>
+  /** Synced Shopee orders with no buyer row yet, oldest first. */
+  ordersWithoutBuyer(limit: number): Promise<{ id: string; orderSn: string }[]>
+  saveBuyers(rows: { orderId: string; buyerKey: string | null }[]): Promise<void>
+  /** Listings that were live at the latest reading. */
+  liveListingIds(): Promise<number[]>
+  startRun(job: string, part: string, runDate: string): Promise<number>
+  finishRun(id: number, result: RunResult): Promise<void>
+  partIsDone(part: string, runDate: string): Promise<boolean>
+  /** Where the part's long first read got to; null before it started. */
+  lastCursor(part: string): Promise<unknown>
+}
+
+const CHUNK = 500
+
+function fail(action: string, error: { message: string }): never {
+  throw new Error(`Insights store ${action} failed: ${error.message}`)
+}
+
+function metricColumns(day: AdMetrics) {
+  return {
+    spend: day.spend,
+    impressions: day.impressions,
+    clicks: day.clicks,
+    direct_orders: day.directOrders,
+    direct_gmv: day.directGmv,
+    broad_orders: day.broadOrders,
+    broad_gmv: day.broadGmv,
+    updated_at: new Date().toISOString(),
+  }
+}
+
+export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
+  async function upsert(table: string, rows: Record<string, unknown>[], onConflict: string): Promise<void> {
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const { error } = await supabase.from(table).upsert(rows.slice(i, i + CHUNK), { onConflict })
+      if (error) fail(`save ${table}`, error)
+    }
+  }
+
+  return {
+    saveCampaigns: (rows, seenAt) =>
+      upsert(
+        "shopee_ad_campaigns",
+        rows.map((row) => ({
+          campaign_id: row.campaignId,
+          item_ids: row.itemIds,
+          name: row.name,
+          status: row.status,
+          ad_type: row.adType,
+          bidding_method: row.biddingMethod,
+          daily_budget: row.dailyBudget,
+          last_seen_at: seenAt.toISOString(),
+        })),
+        "campaign_id"
+      ),
+
+    saveCampaignDays: (rows) =>
+      upsert(
+        "shopee_ad_daily",
+        rows.map((row) => ({ campaign_id: row.campaignId, date: row.date, ...metricColumns(row) })),
+        "campaign_id,date"
+      ),
+
+    saveShopAdDays: (rows) =>
+      upsert("shopee_ad_shop_daily", rows.map((row) => ({ date: row.date, ...metricColumns(row) })), "date"),
+
+    saveBalance: (readAt, balance, autoTopUp) =>
+      upsert("shopee_ad_balance", [{ read_at: readAt.toISOString(), balance, auto_top_up: autoTopUp }], "read_at"),
+
+    saveListings: (date, rows) =>
+      upsert(
+        "shopee_listing_daily",
+        rows.map((row) => ({
+          item_id: row.itemId,
+          date,
+          item_name: row.name,
+          status: row.status,
+          views: row.views,
+          likes: row.likes,
+          sold: row.sold,
+          rating: Math.round(row.rating * 100) / 100,
+          review_count: row.reviewCount,
+        })),
+        "item_id,date"
+      ),
+
+    async saveReviews(rows) {
+      if (rows.length === 0) return { added: 0 }
+      const { data, error } = await supabase
+        .from("shopee_reviews")
+        .select("comment_id")
+        .in("comment_id", rows.map((row) => row.commentId))
+      if (error) fail("read shopee_reviews", error)
+      await upsert(
+        "shopee_reviews",
+        rows.map((row) => ({
+          comment_id: row.commentId,
+          item_id: row.itemId,
+          model_id: row.modelId,
+          stars: row.stars,
+          body: row.body,
+          created_at: row.createdAt.toISOString(),
+        })),
+        "comment_id"
+      )
+      return { added: rows.length - (data?.length ?? 0) }
+    },
+
+    saveKeywords: (week, itemId, rows) =>
+      upsert(
+        "shopee_keywords",
+        rows.map((row) => ({
+          item_id: itemId,
+          keyword: row.keyword,
+          week,
+          search_volume: row.searchVolume,
+          suggested_bid: row.suggestedBid,
+          quality_score: row.qualityScore,
+        })),
+        "item_id,keyword,week"
+      ),
+
+    async ordersWithoutBuyer(limit) {
+      const { data, error } = await supabase
+        .from("orders")
+        .select("id, order_id, shopee_order_buyers(order_id)")
+        .eq("source", "shopee_api")
+        .is("shopee_order_buyers", null)
+        .order("external_created_at", { ascending: true })
+        .limit(limit)
+      if (error) fail("ordersWithoutBuyer", error)
+      return (data ?? []).map((row) => ({ id: row.id as string, orderSn: row.order_id as string }))
+    },
+
+    saveBuyers: (rows) =>
+      upsert("shopee_order_buyers", rows.map((row) => ({ order_id: row.orderId, buyer_key: row.buyerKey })), "order_id"),
+
+    async liveListingIds() {
+      const latest = await supabase
+        .from("shopee_listing_daily")
+        .select("date")
+        .order("date", { ascending: false })
+        .limit(1)
+        .maybeSingle<{ date: string }>()
+      if (latest.error) fail("liveListingIds", latest.error)
+      if (!latest.data) return []
+      const { data, error } = await supabase
+        .from("shopee_listing_daily")
+        .select("item_id")
+        .eq("date", latest.data.date)
+        .eq("status", "NORMAL")
+        .order("item_id")
+      if (error) fail("liveListingIds", error)
+      return (data ?? []).map((row) => Number(row.item_id))
+    },
+
+    async startRun(job, part, runDate) {
+      const { data, error } = await supabase
+        .from("shopee_insight_runs")
+        .insert({ job, part, run_date: runDate, status: "running" })
+        .select("id")
+        .single<{ id: number }>()
+      if (error) fail("startRun", error)
+      return Number(data.id)
+    },
+
+    async finishRun(id, result) {
+      const { error } = await supabase
+        .from("shopee_insight_runs")
+        .update({
+          status: result.status,
+          message: result.message ?? null,
+          cursor: result.cursor ?? null,
+          finished_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+      if (error) fail("finishRun", error)
+    },
+
+    async partIsDone(part, runDate) {
+      const { data, error } = await supabase
+        .from("shopee_insight_runs")
+        .select("id")
+        .eq("part", part)
+        .eq("run_date", runDate)
+        .eq("status", "ok")
+        .limit(1)
+      if (error) fail("partIsDone", error)
+      return (data ?? []).length > 0
+    },
+
+    async lastCursor(part) {
+      const { data, error } = await supabase
+        .from("shopee_insight_runs")
+        .select("cursor")
+        .eq("part", part)
+        .not("cursor", "is", null)
+        .order("id", { ascending: false })
+        .limit(1)
+        .maybeSingle<{ cursor: unknown }>()
+      if (error) fail("lastCursor", error)
+      return data?.cursor ?? null
+    },
+  }
+}

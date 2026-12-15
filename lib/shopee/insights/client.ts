@@ -26,6 +26,7 @@ const ITEM_BATCH = 50
 const ORDER_BATCH = 50
 const PAGE_SIZE = 100
 const LISTING_STATUSES = ["NORMAL", "UNLIST"]
+const CALL_GAP_MS = 200
 
 export type AdMetrics = {
   spend: number
@@ -121,12 +122,18 @@ function toAdDay(raw: Raw): AdDay {
 /** Typed, read-only Shopee calls for the insights jobs. */
 export function createInsightsClient(
   shopee: Pick<ReturnType<typeof createShopeeClient>, "request">,
-  auth: ShopeeAuth
+  auth: ShopeeAuth,
+  pause: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, CALL_GAP_MS))
 ) {
+  let called = false
+
   /** A 200 answer without `response` is a failure, never "no data". */
   async function read(name: string, params: Params = {}): Promise<unknown> {
     const path = `/api/v2/${name}`
     assertAllowed(path)
+    // Spaced out so these jobs never use up the call limit the order sync needs.
+    if (called) await pause()
+    called = true
     const { response } = await shopee.request("GET", path, auth, { params })
     if (response === undefined || response === null) {
       throw new ShopeeApiError("http_malformed", `Shopee API ${path}: response is missing`)
