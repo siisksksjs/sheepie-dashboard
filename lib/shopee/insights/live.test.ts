@@ -13,23 +13,26 @@ import { fakeStore } from "./test-helpers"
 const envFile = process.env.LIVE_SHOPEE_ENV_FILE
 const WANTED = ["SHOPEE_PARTNER_ID", "SHOPEE_PARTNER_KEY", "SHOPEE_SYNC_SECRET"]
 
+async function liveClient() {
+  const env = Object.fromEntries(
+    readFileSync(envFile!, "utf8")
+      .split("\n")
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim().replace(/^["']|["']$/g, "")])
+      .filter(([name]) => WANTED.includes(name))
+  )
+  const response = await fetch("https://dashboard.sheepiesleep.com/api/shopee/token", {
+    headers: { "x-shopee-sync-secret": env.SHOPEE_SYNC_SECRET },
+  })
+  expect(response.status).toBe(200)
+  const token = (await response.json()) as { shop_id: number; access_token: string }
+  const shopee = createShopeeClient({ partnerId: Number(env.SHOPEE_PARTNER_ID), partnerKey: env.SHOPEE_PARTNER_KEY })
+  return createInsightsClient(shopee, { shopId: token.shop_id, accessToken: token.access_token })
+}
+
 it.skipIf(!envFile)(
   "campaign days add up to the shop total on the real shop",
   async () => {
-    const env = Object.fromEntries(
-      readFileSync(envFile!, "utf8")
-        .split("\n")
-        .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim().replace(/^["']|["']$/g, "")])
-        .filter(([name]) => WANTED.includes(name))
-    )
-    const response = await fetch("https://dashboard.sheepiesleep.com/api/shopee/token", {
-      headers: { "x-shopee-sync-secret": env.SHOPEE_SYNC_SECRET },
-    })
-    expect(response.status).toBe(200)
-    const token = (await response.json()) as { shop_id: number; access_token: string }
-
-    const shopee = createShopeeClient({ partnerId: Number(env.SHOPEE_PARTNER_ID), partnerKey: env.SHOPEE_PARTNER_KEY })
-    const client = createInsightsClient(shopee, { shopId: token.shop_id, accessToken: token.access_token })
+    const client = await liveClient()
     const { store, data } = fakeStore()
     const cursors: unknown[] = []
     for (const part of dailyParts.filter(({ name }) => name === "ads" || name === "listings")) {
@@ -62,6 +65,25 @@ it.skipIf(!envFile)(
     expect(november).toBe(10_158_208)
     // Some older spend is under no listed campaign, so the shop total may be higher, never lower.
     expect(gaps.filter(({ gap }) => gap <= -1_000)).toEqual([])
+  },
+  180_000
+)
+
+it.skipIf(!envFile)(
+  "reviews come newest first, and every live listing gets a keyword answer",
+  async () => {
+    const client = await liveClient()
+    const times: number[] = []
+    for (let cursor: string | null = ""; cursor !== null; ) {
+      const page = await client.getReviewPage(cursor)
+      times.push(...page.reviews.map((review) => review.createdAt.getTime()))
+      cursor = page.nextCursor
+    }
+    const live = (await client.listListings()).filter((listing) => listing.status === "NORMAL")
+    const counts: number[] = []
+    for (const listing of live) counts.push((await client.getKeywords(listing.itemId)).length)
+    console.log({ reviews: times.length, listings: live.length, keywordsPerListing: counts.join(" ") })
+    expect(times).toEqual([...times].sort((a, b) => b - a))
   },
   180_000
 )

@@ -30,7 +30,10 @@ const PART_LABELS: Record<string, string> = {
   reviews: "Reviews",
   buyers: "Buyers",
   keywords: "Keywords",
+  ads_hourly: "Hourly ad check",
 }
+/** Allows for one missed hourly read before the digest mentions it. */
+const HOURLY_READ_MAX_AGE_MS = 3 * 3_600_000
 
 export type AlertDeps = { supabase: SupabaseClient; now: () => Date; fetchImpl?: typeof fetch }
 
@@ -79,7 +82,7 @@ export async function sendPaceAlerts(deps: AlertDeps): Promise<{ sent: string[] 
   if (balanceRow) {
     const balance = Number(balanceRow.balance)
     const { averagePerDay, daysLeft } = balanceRunway(balance, shopDays.map((day) => Number(day.spend)))
-    if (daysLeft !== null && balanceIsLow(daysLeft)) {
+    if (averagePerDay !== null && daysLeft !== null && balanceIsLow(daysLeft)) {
       const days = Math.floor(daysLeft)
       due.push({
         key: "ad_balance",
@@ -172,25 +175,31 @@ async function findConversionDrops(
   })
 }
 
-async function findFailedReads(supabase: SupabaseClient, today: string): Promise<DigestItem[]> {
+async function findFailedReads(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
+  const today = jakartaDate(now)
   const runs = must(
     await supabase
       .from("shopee_insight_runs")
-      .select("id, part, status, message")
+      .select("id, part, status, message, started_at")
       .eq("run_date", today)
       .order("id", { ascending: false })
-  ) as { id: number; part: string; status: string; message: string | null }[]
+  ) as { id: number; part: string; status: string; message: string | null; started_at: string }[]
+  const isRecent = (run: { started_at: string }) => now.getTime() - Date.parse(run.started_at) <= HOURLY_READ_MAX_AGE_MS
   const isMonday = new Date(`${today}T00:00:00Z`).getUTCDay() === 1
-  return (isMonday ? [...DAILY_PARTS, "keywords"] : DAILY_PARTS)
-    .filter((part) => !runs.some((run) => run.part === part && run.status === "ok"))
+  const expected = [...DAILY_PARTS, ...(isMonday ? ["keywords"] : []), "ads_hourly"]
+  return expected
+    .filter((part) => !runs.some((run) => run.part === part && run.status === "ok" && (part !== "ads_hourly" || isRecent(run))))
     .map((part) => {
       const last = runs.find((run) => run.part === part)
-      const reason = last ? (last.message ?? "it was cut off before it finished") : "it did not run today"
+      let reason = "it did not run today"
+      if (last?.status === "ok") reason = "it stopped running"
+      else if (last) reason = last.message ?? "it was cut off before it finished"
+      const effect = part === "ads_hourly" ? ". The ad balance and budget emails do not work until this does." : ""
       return {
         section: "reads",
         key: `failed:${part}:${today}`,
         quietHours: null,
-        html: `${PART_LABELS[part] ?? part}: ${escapeHtml(reason)}`,
+        html: `${PART_LABELS[part] ?? part}: ${escapeHtml(reason)}${effect}`,
       }
     })
 }
@@ -217,7 +226,7 @@ export async function sendMorningDigest(deps: AlertDeps): Promise<{ sent: boolea
     await Promise.all([
       findLowReviews(supabase, now, productName),
       findConversionDrops(supabase, today, productName),
-      findFailedReads(supabase, today),
+      findFailedReads(supabase, now),
     ])
   ).flat()
   const items: DigestItem[] = []

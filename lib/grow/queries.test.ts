@@ -226,7 +226,7 @@ describe("getAdsTab", () => {
     })
     expect((await getAdsTab(NOW)).campaigns).toEqual([
       { id: 2, name: "Campaign 2", rowLabel: "No single product", status: "ongoing", budget: 150_000, spendToday: 500, spend28: 2_000, sales28: 4_000 },
-      { id: 1, name: "Campaign 1", rowLabel: "LumiCloud eye mask", status: "paused", budget: 150_000, spendToday: 0, spend28: 7_000, sales28: 4_000 },
+      { id: 1, name: "Campaign 1", rowLabel: "LumiCloud eye mask", status: "paused", budget: 150_000, spendToday: null, spend28: 7_000, sales28: 4_000 },
     ])
   })
 })

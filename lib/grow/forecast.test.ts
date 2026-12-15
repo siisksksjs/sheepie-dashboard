@@ -86,7 +86,7 @@ describe("getRestockForecast", () => {
     ]
     server.client = fakeSupabase({
       stock_on_hand: [{ sku: "A", current_stock: 500 }, { sku: "B", current_stock: 3 }],
-      inventory_ledger: [sale(1, "2026-11-17", -99), sale(2, "2026-11-18", -100), sale(3, "2026-12-15", -20), sale(4, "2026-12-15", 8, "RETURN"), sale(5, "2026-12-01", 300, "IN_PURCHASE")],
+      inventory_ledger: [sale(1, "2026-11-17", -99), sale(2, "2026-11-18", -100), sale(3, "2026-12-15T09:30:00+00:00", -20), sale(4, "2026-12-15T10:00:00+00:00", 8, "RETURN"), sale(5, "2026-12-01", 300, "IN_PURCHASE")],
       inventory_purchase_batches: [
         { id: "b1", order_date: "2026-12-01", shipping_mode: "sea", restock_status: "in_transit" },
         { id: "b2", order_date: "2026-12-10", shipping_mode: null, restock_status: "in_transit" },

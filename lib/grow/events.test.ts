@@ -48,6 +48,12 @@ describe("buildRecap", () => {
     expect(recap).toMatchObject({ inProgress: true, actual: { orders: 16 }, normal: { orders: 16 } })
   })
 
+  it("says how many finished days have no data", () => {
+    const days = flat("2026-12-14", 60, 8)
+    for (const date of ["2026-11-26", "2026-11-28"]) days.delete(date)
+    expect(buildRecap(payday, events, days, TODAY)).toMatchObject({ finishedDays: 6, countedDays: 4, actual: { orders: 32 }, normal: { orders: 32 } })
+  })
+
   it("is empty until the first event day is over", () => {
     const days = flat("2026-12-11", 60, 8)
     expect(buildRecap(twelve, events, days, "2026-12-11")).toBeNull()

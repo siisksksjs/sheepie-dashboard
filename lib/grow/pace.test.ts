@@ -11,7 +11,7 @@ describe("ad balance", () => {
 
   it("has no answer without recent spend", () => {
     expect(balanceRunway(1_000_000, Array(7).fill(0)).daysLeft).toBeNull()
-    expect(balanceRunway(1_000_000, []).daysLeft).toBeNull()
+    expect(balanceRunway(1_000_000, [])).toEqual({ averagePerDay: null, daysLeft: null })
   })
 
   it("is low under 5 days", () => {

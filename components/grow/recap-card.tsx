@@ -16,13 +16,13 @@ export function RecapCard({ recaps }: { recaps: Recap[] }) {
   return (
     <GrowSection
       title="Sale days"
-      note="Each sale against normal: the same number of ordinary days, averaged over the 28 before it."
+      note="Each sale against normal: the same number of ordinary days, averaged over the 28 before it. Profit is an estimate until Shopee completes the orders."
     >
       {recaps.length === 0 ? (
         <Empty>Sale days appear here after the first ad data is read.</Empty>
       ) : (
         <ul className="divide-y divide-primary/[0.08]">
-          {recaps.map(({ event, inProgress, actual, normal }) => (
+          {recaps.map(({ event, inProgress, finishedDays, countedDays, actual, normal }) => (
             <li
               key={`${event.name}-${event.start}`}
               className="grid grid-cols-2 gap-x-5 gap-y-3 py-4 first:pt-0 last:pb-0 md:grid-cols-[1.3fr_0.7fr_1fr_1fr_1fr]"
@@ -34,6 +34,9 @@ export function RecapCard({ recaps }: { recaps: Recap[] }) {
                   {event.end !== event.start && ` to ${formatDay(event.end)}`}
                 </p>
                 {inProgress && <Tag variant="secondary">Still running</Tag>}
+                {countedDays < finishedDays && (
+                  <Tag variant="warning">{`Only ${countedDays} of ${finishedDays} days have data`}</Tag>
+                )}
               </div>
               {FIELDS.map(({ key, label, format }) => (
                 <dl key={key} className="num min-w-0">

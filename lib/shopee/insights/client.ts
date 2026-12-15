@@ -85,8 +85,10 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : ""
 }
 
-function rows(value: unknown): Raw[] {
-  return Array.isArray(value) ? (value as Raw[]) : []
+/** The list in an answer. A missing list is a failure: read as "no data" it would hide the problem. */
+function rows(value: unknown, what: string): Raw[] {
+  if (!Array.isArray(value)) throw new ShopeeApiError("http_malformed", `Shopee sent an answer without its ${what}`)
+  return value as Raw[]
 }
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -149,7 +151,9 @@ export function createInsightsClient(
     const ids: number[] = []
     for (let offset = 0; ; ) {
       const page = await readObject("product/get_item_list", { offset, page_size: PAGE_SIZE, item_status: status })
-      ids.push(...rows(page.item).map((item) => num(item.item_id)))
+      // Shopee leaves the list out when no listing has this status.
+      if (page.item === undefined && page.total_count === 0) return ids
+      ids.push(...rows(page.item, "listings").map((item) => num(item.item_id)))
       if (!page.has_next_page) return ids
       const next = num(page.next_offset)
       if (next <= offset) throw new ShopeeApiError("http_malformed_cursor", "Shopee listing pages did not move forward")
@@ -174,7 +178,7 @@ export function createInsightsClient(
       const ids: number[] = []
       for (let offset = 0; ; offset += PAGE_SIZE) {
         const page = await readObject("ads/get_product_level_campaign_id_list", { ad_type: "all", offset, limit: PAGE_SIZE })
-        ids.push(...rows(page.campaign_list).map((campaign) => num(campaign.campaign_id)))
+        ids.push(...rows(page.campaign_list, "campaigns").map((campaign) => num(campaign.campaign_id)))
         if (!page.has_next_page) break
       }
       const campaigns: Campaign[] = []
@@ -183,7 +187,7 @@ export function createInsightsClient(
           info_type_list: "1",
           campaign_id_list: batch.join(","),
         })
-        for (const campaign of rows(page.campaign_list)) {
+        for (const campaign of rows(page.campaign_list, "campaign settings")) {
           const info = (campaign.common_info ?? {}) as Raw
           campaigns.push({
             campaignId: num(campaign.campaign_id),
@@ -200,7 +204,7 @@ export function createInsightsClient(
     },
 
     async getShopAdDays(from: string, to: string): Promise<AdDay[]> {
-      return rows(await read("ads/get_all_cpc_ads_daily_performance", dateRange(from, to))).map(toAdDay)
+      return rows(await read("ads/get_all_cpc_ads_daily_performance", dateRange(from, to)), "ad days").map(toAdDay)
     },
 
     async getCampaignAdDays(ids: number[], from: string, to: string): Promise<CampaignDay[]> {
@@ -213,9 +217,9 @@ export function createInsightsClient(
         })
         // Documented as an object, answered as an array holding one shop.
         for (const shop of Array.isArray(response) ? (response as Raw[]) : [response as Raw]) {
-          for (const campaign of rows(shop.campaign_list)) {
+          for (const campaign of rows(shop.campaign_list, "campaigns")) {
             const campaignId = num(campaign.campaign_id)
-            days.push(...rows(campaign.metrics_list).map((day) => ({ campaignId, ...toAdDay(day) })))
+            days.push(...rows(campaign.metrics_list, "campaign days").map((day) => ({ campaignId, ...toAdDay(day) })))
           }
         }
       }
@@ -230,8 +234,8 @@ export function createInsightsClient(
         const params = { item_id_list: batch.join(",") }
         const base = await readObject("product/get_item_base_info", params)
         const extra = await readObject("product/get_item_extra_info", params)
-        const counts = new Map(rows(extra.item_list).map((item) => [num(item.item_id), item]))
-        for (const item of rows(base.item_list)) {
+        const counts = new Map(rows(extra.item_list, "listing counts").map((item) => [num(item.item_id), item]))
+        for (const item of rows(base.item_list, "listing details")) {
           const itemId = num(item.item_id)
           const count = counts.get(itemId)
           // Without its counts the reading would wrongly look like zero views.
@@ -255,7 +259,7 @@ export function createInsightsClient(
       const page = await readObject("product/get_comment", { cursor, page_size: PAGE_SIZE })
       return {
         // Only these fields leave this function: Shopee also sends who wrote it and the order number.
-        reviews: rows(page.item_comment_list).map((comment) => {
+        reviews: rows(page.item_comment_list, "reviews").map((comment) => {
           const models = Array.isArray(comment.model_id_list) ? comment.model_id_list : []
           return {
             commentId: num(comment.comment_id),
@@ -270,17 +274,16 @@ export function createInsightsClient(
       }
     },
 
-    /** Orders Shopee gives no buyer for are left out of the map. */
-    async getBuyerIds(orderSns: string[]): Promise<Map<string, number>> {
-      const buyers = new Map<string, number>()
+    /** Null for an order without a buyer. Orders Shopee leaves out of its answer are not in the map. */
+    async getBuyerIds(orderSns: string[]): Promise<Map<string, number | null>> {
+      const buyers = new Map<string, number | null>()
       for (const batch of chunk(orderSns, ORDER_BATCH)) {
         const page = await readObject("order/get_order_detail", {
           order_sn_list: batch.join(","),
           response_optional_fields: "buyer_user_id",
         })
-        for (const order of rows(page.order_list)) {
-          const buyer = num(order.buyer_user_id)
-          if (buyer > 0) buyers.set(text(order.order_sn), buyer)
+        for (const order of rows(page.order_list, "orders")) {
+          buyers.set(text(order.order_sn), num(order.buyer_user_id) || null)
         }
       }
       return buyers
@@ -288,7 +291,8 @@ export function createInsightsClient(
 
     async getKeywords(itemId: number): Promise<Keyword[]> {
       const page = await readObject("ads/get_recommended_keyword_list", { item_id: itemId })
-      return rows(page.suggested_keyword_list).map((keyword) => ({
+      // Shopee's documentation calls this list suggested_keywords; its answers do not.
+      return rows(page.suggested_keyword_list, "keywords").map((keyword) => ({
         keyword: text(keyword.keyword),
         searchVolume: num(keyword.search_volume),
         suggestedBid: Math.round(num(keyword.suggested_bid)),

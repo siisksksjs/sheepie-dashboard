@@ -9,6 +9,9 @@ type Totals = Omit<DayTotals, "date">
 export type Recap = {
   event: GrowEvent
   inProgress: boolean
+  /** Event days that are over, and how many of those have data. The totals cover only the latter. */
+  finishedDays: number
+  countedDays: number
   actual: Totals
   /** What the same number of ordinary days would bring; null without enough history. */
   normal: Totals | null
@@ -31,7 +34,9 @@ export function buildRecap(
   today: string
 ): Recap | null {
   const eventDays: DayTotals[] = []
+  let finishedDays = 0
   for (let date = event.start; date <= event.end && date < today; date = addDays(date, 1)) {
+    finishedDays += 1
     const day = days.get(date)
     if (day) eventDays.push(day)
   }
@@ -48,5 +53,13 @@ export function buildRecap(
     normal = sum(baseline)
     for (const field of FIELDS) normal[field] = Math.round((normal[field] / baseline.length) * eventDays.length)
   }
-  return { event, inProgress: event.end >= today, actual: sum(eventDays), normal, baselineDays: baseline.length }
+  return {
+    event,
+    inProgress: event.end >= today,
+    finishedDays,
+    countedDays: eventDays.length,
+    actual: sum(eventDays),
+    normal,
+    baselineDays: baseline.length,
+  }
 }

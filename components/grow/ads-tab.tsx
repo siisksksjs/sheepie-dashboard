@@ -17,6 +17,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 function BudgetMeter({ campaign }: { campaign: AdsTabCampaign }) {
   const { budget, spendToday } = campaign
+  if (spendToday === null) return <p className="text-[13px] font-semibold">Not read yet today</p>
   const share = budget > 0 ? Math.min(1, spendToday / budget) : 0
   const text = budget > 0 ? `${formatCurrency(spendToday)} of ${formatCurrency(budget)}` : `${formatCurrency(spendToday)}, no daily limit`
   return (
@@ -99,12 +100,16 @@ export function AdsTab({ balance, daysLeft, averagePerDay, campaigns, trend, fre
           <Stat
             className="col-span-2 lg:col-span-1"
             label="Average spend a day"
-            value={trend.length === 0 ? "–" : <Money amount={averagePerDay} />}
-            note={trend.length === 0 ? undefined : "Last 7 days"}
+            value={averagePerDay === null ? "–" : <Money amount={averagePerDay} />}
+            note="Last 7 days"
           />
         </div>
       </GrowSection>
-      <GrowSection title="Campaigns" note="Sales from ads is Shopee's own count: anything bought after an ad click, not only the advertised product.">
+      <GrowSection
+        title="Campaigns"
+        note="Sales from ads is Shopee's own count: anything bought after an ad click, not only the advertised product."
+        aside={<DataNote freshness={freshness.today} />}
+      >
         {campaigns.length === 0 ? <Empty>Campaigns appear here after the first read.</Empty> : <Campaigns campaigns={campaigns} />}
       </GrowSection>
       <GrowSection title="Last 28 days" aside={<DataNote freshness={freshness.history} />}>

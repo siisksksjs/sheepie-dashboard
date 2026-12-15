@@ -8,6 +8,12 @@ import { fakeSupabase } from "./test-helpers"
 const TODAY = "2026-12-15" // a Tuesday
 const HOUR = 3_600_000
 
+/** A good morning: every daily part, and the hourly read at 07:20. */
+const okRuns = (date: string) =>
+  ["ads", "listings", "reviews", "buyers", "ads_hourly"].map((part, i) => ({
+    id: i + 1, part, run_date: date, status: "ok", message: null, started_at: `${date}T00:20:00Z`,
+  }))
+
 function setup(overrides: Record<string, Record<string, unknown>[]> = {}, startedAt = "2026-12-15T07:20:00Z") {
   let now = new Date(startedAt)
   const tables: Record<string, Record<string, unknown>[]> = {
@@ -18,9 +24,7 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     shopee_ad_shop_daily: Array.from({ length: 7 }, (_, i) => ({ date: addDays(TODAY, -i - 1), spend: 100_000 })),
     shopee_ad_balance: [{ read_at: "2026-12-15T07:20:00Z", balance: 9_000_000, auto_top_up: null }],
     shopee_reviews: [],
-    shopee_insight_runs: ["ads", "listings", "reviews", "buyers"].map((part, i) => ({
-      id: i + 1, part, run_date: TODAY, status: "ok", message: null,
-    })),
+    shopee_insight_runs: okRuns(TODAY),
     grow_alerts: [],
     ...overrides,
   }
@@ -160,10 +164,9 @@ describe("sendMorningDigest", () => {
         shopee_ad_daily: days,
         shopee_reviews: [review(1, "2026-12-14T01:00:00Z")],
         shopee_insight_runs: [
-          { id: 1, part: "ads", run_date: TODAY, status: "failed", message: "first try" },
-          { id: 2, part: "ads", run_date: TODAY, status: "ok", message: null },
-          { id: 3, part: "listings", run_date: TODAY, status: "ok", message: null },
-          { id: 4, part: "reviews", run_date: TODAY, status: "failed", message: "Shopee is down" },
+          { id: 0, part: "ads", run_date: TODAY, status: "failed", message: "first try", started_at: `${TODAY}T00:00:00Z` },
+          ...okRuns(TODAY).filter(({ part }) => part !== "reviews" && part !== "buyers"),
+          { id: 9, part: "reviews", run_date: TODAY, status: "failed", message: "Shopee is down", started_at: `${TODAY}T00:00:00Z` },
         ],
       },
       MORNING
@@ -181,12 +184,29 @@ describe("sendMorningDigest", () => {
 
   it("expects the weekly keywords only on a Monday", async () => {
     const monday = "2026-12-14"
-    const runs = ["ads", "listings", "reviews", "buyers"].map((part, i) => ({
-      id: i + 1, part, run_date: monday, status: "ok", message: null,
-    }))
-    const { deps, emails } = setup({ shopee_insight_runs: runs }, "2026-12-14T01:00:00Z")
+    const { deps, emails } = setup({ shopee_insight_runs: okRuns(monday) }, "2026-12-14T01:00:00Z")
     expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
     expect(emails[0].html).toContain("Keywords")
+  })
+
+  it("says when the hourly ad check has stopped, because the urgent emails depend on it", async () => {
+    const hourly = (hour: string, status: string, id: number) => ({
+      id, part: "ads_hourly", run_date: TODAY, status, message: status === "ok" ? null : "Shopee is down", started_at: `${hour}:20:00Z`,
+    })
+    const daily = okRuns(TODAY).filter(({ part }) => part !== "ads_hourly")
+    const { deps, emails } = setup(
+      { shopee_insight_runs: [...daily, hourly("2026-12-14T18", "ok", 10), hourly("2026-12-15T00", "failed", 11)] },
+      MORNING
+    )
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+    expect(emails[0].html).toContain("Hourly ad check: Shopee is down")
+    expect(emails[0].html).toContain("ad balance and budget emails")
+  })
+
+  it("accepts one missed hourly check", async () => {
+    const runs = okRuns(TODAY).map((run) => (run.part === "ads_hourly" ? { ...run, started_at: "2026-12-14T23:20:00Z" } : run))
+    const { deps } = setup({ shopee_insight_runs: runs }, MORNING)
+    expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
   })
 
   it("keeps every item for next time when the email could not be sent", async () => {

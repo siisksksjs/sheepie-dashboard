@@ -106,7 +106,24 @@ describe("ads", () => {
   })
 })
 
+describe("ads that come back empty", () => {
+  it.each<[string, Partial<InsightsClient>]>([
+    ["no campaigns", { listCampaigns: async () => [] }],
+    ["no days", { getShopAdDays: async () => [] }],
+    ["spend without any campaign", { getCampaignAdDays: async () => [] }],
+  ])("%s: fails and does not call the first read finished", async (_label, overrides) => {
+    const { error, progress } = await run(part("ads"), { client: fakeClient(overrides) })
+    expect(error?.message).toMatch(/Shopee sent no/)
+    expect(progress).not.toHaveBeenCalledWith({ done: true })
+  })
+})
+
 describe("listings", () => {
+  it("fails when Shopee sends none", async () => {
+    const { error } = await run(part("listings"), { client: fakeClient({ listListings: async () => [] }) })
+    expect(error?.message).toMatch(/Shopee sent no listings/)
+  })
+
   it("saves one reading per listing for today in Jakarta", async () => {
     const { data } = await run(part("listings"))
     expect([...data.listings.keys()]).toEqual(["10:2026-12-15"])
@@ -156,7 +173,7 @@ describe("buyers", () => {
   })
 
   it("remembers orders without a buyer, so they are not asked again", async () => {
-    const client = fakeClient({ getBuyerIds: async () => new Map([["SN2", 5]]) })
+    const client = fakeClient({ getBuyerIds: async () => new Map([["SN1", null], ["SN2", 5]]) })
     const { data } = await run(part("buyers"), { client, store: fakeStore({ orders }) })
     expect(data.buyers.get("o1")).toBeNull()
     expect(data.buyers.get("o2")).toBe(buyerKey(5, SECRET))
@@ -168,9 +185,15 @@ describe("buyers", () => {
     expect(calls).toHaveLength(0)
   })
 
-  it("fails instead of saving blanks when Shopee stops sending buyers", async () => {
-    const many = Array.from({ length: 20 }, (_, i) => ({ id: `o${i}`, orderSn: `SN${i}` }))
-    const client = fakeClient({ getBuyerIds: async () => new Map() })
+  it("asks again later for an order Shopee left out", async () => {
+    const client = fakeClient({ getBuyerIds: async () => new Map([["SN2", 5]]) })
+    const { data } = await run(part("buyers"), { client, store: fakeStore({ orders }) })
+    expect([...data.buyers.keys()]).toEqual(["o2"])
+  })
+
+  it("fails instead of saving blanks when a day's orders all come without a buyer", async () => {
+    const many = Array.from({ length: 5 }, (_, i) => ({ id: `o${i}`, orderSn: `SN${i}` }))
+    const client = fakeClient({ getBuyerIds: async (sns) => new Map(sns.map((sn) => [sn, null])) })
     const { error, data } = await run(part("buyers"), { client, store: fakeStore({ orders: many }) })
     expect(error?.message).toMatch(/no buyer/i)
     expect(data.buyers.size).toBe(0)

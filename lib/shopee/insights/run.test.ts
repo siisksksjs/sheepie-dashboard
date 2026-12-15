@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import type { ShopeeConnection } from "../store"
 import { runInsightJob, type InsightJob } from "./run"
-import { fakeClient, fakeStore } from "./test-helpers"
+import { adDay, fakeClient, fakeStore } from "./test-helpers"
 
 const NOW = new Date("2026-12-14T22:30:00Z")
 const SECRET = "0123456789abcdef0123456789abcdef"
@@ -74,7 +74,7 @@ describe("runInsightJob", () => {
       fakeClient({
         getShopAdDays: async (from) => {
           if (from < "2026-11-01") throw new Error("down")
-          return []
+          return [adDay(from)]
         },
       })
     )

@@ -43,7 +43,7 @@ describe("read-only guard", () => {
       "ads/get_product_level_campaign_setting_info": { response: { campaign_list: [] } },
       "ads/get_all_cpc_ads_daily_performance": { response: [] },
       "ads/get_product_campaign_daily_performance": { response: [] },
-      "ads/get_recommended_keyword_list": { response: {} },
+      "ads/get_recommended_keyword_list": { response: { suggested_keyword_list: [] } },
       "product/get_item_list": { response: { item: [{ item_id: 1 }] } },
       "product/get_item_base_info": { response: { item_list: [] } },
       "product/get_item_extra_info": { response: { item_list: [] } },
@@ -168,6 +168,27 @@ describe("malformed answers", () => {
   })
 })
 
+describe("answers without their list", () => {
+  const ids = { response: { campaign_list: [{ campaign_id: 1 }] } }
+  const items = { response: { item: [{ item_id: 1 }], has_next_page: false } }
+
+  it.each<[string, (client: ReturnType<typeof setup>["client"]) => Promise<unknown>, (name: string) => unknown]>([
+    ["shop ad days", (c) => c.getShopAdDays("2026-12-01", "2026-12-02"), () => ({ response: {} })],
+    ["campaign ad days", (c) => c.getCampaignAdDays([1], "2026-12-01", "2026-12-02"), () => ({ response: {} })],
+    ["campaign IDs", (c) => c.listCampaigns(), () => ({ response: {} })],
+    ["campaign settings", (c) => c.listCampaigns(), (name) => (name.endsWith("id_list") ? ids : { response: {} })],
+    ["listing IDs", (c) => c.listListings(), () => ({ response: {} })],
+    ["listing details", (c) => c.listListings(), (name) => (name.endsWith("item_list") ? items : { response: {} })],
+    ["reviews", (c) => c.getReviewPage(""), () => ({ response: {} })],
+    ["buyers", (c) => c.getBuyerIds(["SN"]), () => ({ response: {} })],
+    ["keywords", (c) => c.getKeywords(1), () => ({ response: { suggested_keywords: [{ keyword: "x" }] } })],
+  ])("%s: fail instead of looking like no data", async (_label, attempt, respond) => {
+    const error = await attempt(setup(respond).client).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ShopeeApiError)
+    expect(error).toMatchObject({ code: "http_malformed" })
+  })
+})
+
 describe("listings", () => {
   it("reads live and unlisted listings with their counts", async () => {
     const { calls, client } = setup((name, params) => {
@@ -223,13 +244,15 @@ describe("buyers", () => {
       response: {
         order_list: String(params.order_sn_list).split(",").map((order_sn, i) => ({
           order_sn, ...(i === 0 ? {} : { buyer_user_id: 900 + i }),
-        })),
+        })).slice(0, 45),
       },
     }))
     const buyers = await client.getBuyerIds(range(60).map((n) => `SN${n}`))
     expect(calls.map((c) => String(c.params.order_sn_list).split(",").length)).toEqual([50, 10])
     expect(calls[0].params.response_optional_fields).toBe("buyer_user_id")
-    expect(buyers.has("SN1")).toBe(false)
+    // No buyer is an answer; an order Shopee left out is not.
+    expect(buyers.get("SN1")).toBeNull()
+    expect(buyers.has("SN50")).toBe(false)
     expect(buyers.get("SN2")).toBe(901)
   })
 })

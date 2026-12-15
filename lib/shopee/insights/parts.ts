@@ -1,7 +1,7 @@
 import { addDays, jakartaDate, mondayOf } from "@/lib/grow/dates"
 import { ShopeeApiError } from "../client"
 import { buyerKey } from "./buyer-key"
-import type { InsightsClient } from "./client"
+import type { Campaign, InsightsClient } from "./client"
 import type { InsightsStore } from "./store"
 
 const RECENT_DAYS = 7
@@ -9,7 +9,7 @@ const WINDOW_DAYS = 28
 const HISTORY_MONTHS = 6
 const BUYER_ORDERS_PER_RUN = 500
 /** This many orders without a single buyer means Shopee stopped sending them. */
-const SUSPICIOUS_BLANKS = 20
+const SUSPICIOUS_BLANKS = 3
 
 export type PartDeps = {
   client: InsightsClient
@@ -31,17 +31,28 @@ function earliestHistory(today: string): string {
   return addDays(date.toISOString().slice(0, 10), 1)
 }
 
+/** The shop always has campaigns, so an empty list is a bad answer. */
+async function readCampaigns(client: InsightsClient): Promise<Campaign[]> {
+  const campaigns = await client.listCampaigns()
+  if (campaigns.length === 0) throw new Error("Shopee sent no campaigns")
+  return campaigns
+}
+
 const ads: Part = async ({ client, store, now, timeLeft, progress }) => {
   const readAt = now()
   const today = jakartaDate(readAt)
-  const campaigns = await client.listCampaigns()
+  const campaigns = await readCampaigns(client)
   await store.saveCampaigns(campaigns, readAt)
   await store.saveBalance(readAt, await client.getBalance(), await client.getAutoTopUp())
 
   const ids = campaigns.map((campaign) => campaign.campaignId)
   const readDays = async (from: string, to: string) => {
     const shopDays = await client.getShopAdDays(from, to)
+    if (shopDays.length === 0) throw new Error(`Shopee sent no ad days from ${from} to ${to}`)
     const campaignDays = await client.getCampaignAdDays(ids, from, to)
+    if (campaignDays.length === 0 && shopDays.some((day) => day.spend > 0)) {
+      throw new Error(`Shopee sent no campaign days from ${from} to ${to}`)
+    }
     await store.saveShopAdDays(shopDays)
     await store.saveCampaignDays(campaignDays)
   }
@@ -71,7 +82,9 @@ const ads: Part = async ({ client, store, now, timeLeft, progress }) => {
 }
 
 const listings: Part = async ({ client, store, now }) => {
-  await store.saveListings(jakartaDate(now()), await client.listListings())
+  const readings = await client.listListings()
+  if (readings.length === 0) throw new Error("Shopee sent no listings")
+  await store.saveListings(jakartaDate(now()), readings)
 }
 
 const reviews: Part = async ({ client, store, timeLeft, progress }) => {
@@ -92,13 +105,15 @@ const buyers: Part = async ({ client, store, buyerSecret }) => {
   const orders = await store.ordersWithoutBuyer(BUYER_ORDERS_PER_RUN)
   if (orders.length === 0) return
   const ids = await client.getBuyerIds(orders.map((order) => order.orderSn))
-  if (ids.size === 0 && orders.length >= SUSPICIOUS_BLANKS) {
-    throw new Error(`Shopee sent no buyer for any of ${orders.length} orders`)
+  const answered = orders.filter((order) => ids.has(order.orderSn))
+  if (answered.length >= SUSPICIOUS_BLANKS && answered.every((order) => ids.get(order.orderSn) === null)) {
+    throw new Error(`Shopee sent no buyer for any of ${answered.length} orders`)
   }
+  // Orders Shopee left out are asked for again next time.
   await store.saveBuyers(
-    orders.map((order) => {
-      const id = ids.get(order.orderSn)
-      return { orderId: order.id, buyerKey: id === undefined ? null : buyerKey(id, buyerSecret) }
+    answered.map((order) => {
+      const id = ids.get(order.orderSn) ?? null
+      return { orderId: order.id, buyerKey: id === null ? null : buyerKey(id, buyerSecret) }
     })
   )
 }
@@ -115,7 +130,7 @@ export const hourlyAds: Part = async ({ client, store, now }) => {
   const readAt = now()
   const today = jakartaDate(readAt)
   await store.saveBalance(readAt, await client.getBalance(), null)
-  const campaigns = await client.listCampaigns()
+  const campaigns = await readCampaigns(client)
   await store.saveCampaigns(campaigns, readAt)
   const running = campaigns.filter((campaign) => campaign.status === "ongoing").map((campaign) => campaign.campaignId)
   if (running.length === 0) return

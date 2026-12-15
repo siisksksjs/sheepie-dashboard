@@ -177,7 +177,8 @@ export type AdsTabCampaign = {
   rowLabel: string
   status: string
   budget: number
-  spendToday: number
+  /** Null when today has not been read. */
+  spendToday: number | null
   spend28: number
   /** Shopee's "broad" sales: any product bought within its window after an ad click. */
   sales28: number
@@ -199,7 +200,7 @@ function toAdDay(row: ShopeeAdShopDailyRow): AdDay {
 export async function getAdsTab(now: Date): Promise<{
   balance: number | null
   daysLeft: number | null
-  averagePerDay: number
+  averagePerDay: number | null
   campaigns: AdsTabCampaign[]
   trend: AdDay[]
   /** `today` is the hourly read, `history` the daily one. */
@@ -226,11 +227,11 @@ export async function getAdsTab(now: Date): Promise<{
     shopDays.filter((day) => day.date >= addDays(today, -7)).map((day) => Number(day.spend))
   )
 
-  const spend = new Map<number, { today: number; window: number; sales: number }>()
+  const spend = new Map<number, { today: number | null; window: number; sales: number }>()
   for (const row of campaignDays) {
     const id = Number(row.campaign_id)
-    const sums = spend.get(id) ?? { today: 0, window: 0, sales: 0 }
-    if (row.date === today) sums.today += Number(row.spend)
+    const sums = spend.get(id) ?? { today: null, window: 0, sales: 0 }
+    if (row.date === today) sums.today = Number(row.spend)
     else {
       sums.window += Number(row.spend)
       sums.sales += Number(row.broad_gmv)
@@ -254,12 +255,12 @@ export async function getAdsTab(now: Date): Promise<{
           rowLabel: only ? rowLabel(only) : "No single product",
           status: row.status,
           budget: Number(row.daily_budget),
-          spendToday: sums?.today ?? 0,
+          spendToday: sums?.today ?? null,
           spend28: sums?.window ?? 0,
           sales28: sums?.sales ?? 0,
         }
       })
-      .filter((row) => row.status === "ongoing" || row.spend28 > 0 || row.spendToday > 0)
+      .filter((row) => row.status === "ongoing" || row.spend28 > 0 || (row.spendToday ?? 0) > 0)
       .sort((a, b) => Number(b.status === "ongoing") - Number(a.status === "ongoing") || b.spend28 - a.spend28),
     trend: shopDays.map(toAdDay),
     freshness: { today: freshness.ads_hourly, history: freshness.ads },

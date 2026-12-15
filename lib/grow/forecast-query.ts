@@ -40,7 +40,8 @@ export async function getRestockForecast(now: Date): Promise<ForecastItem[]> {
         .select("id, entry_date, sku, movement_type, quantity")
         .in("sku", skus)
         .gte("entry_date", recentStart)
-        .lte("entry_date", today)
+        // Entries carry a time, so "up to today" would leave out most of today.
+        .lt("entry_date", addDays(today, 1))
         .order("id")
     ),
     supabase.from("inventory_purchase_batches").select("id, order_date, shipping_mode").eq("restock_status", "in_transit"),
