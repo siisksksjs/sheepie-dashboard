@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import type { ShopeeAdCampaignRow, ShopeeAdDailyRow, ShopeeAdShopDailyRow } from "@/lib/types/database.types"
 import { QUALIFYING_SALES_STATUSES, resolveSalesUnitCost } from "@/supabase/functions/_shared/sales-metrics"
+import { adDaysByListing } from "./conversion"
 import { rowForListing, type ProductRowKey } from "./products"
 import type { ProfitOrder } from "./profit"
 
@@ -111,5 +112,19 @@ export async function loadCampaignAdDays(supabase: SupabaseClient, from: string,
 export async function loadCampaigns(supabase: SupabaseClient): Promise<ShopeeAdCampaignRow[]> {
   return must(
     await fetchAllRows<ShopeeAdCampaignRow>(() => supabase.from("shopee_ad_campaigns").select("*").order("campaign_id"))
+  )
+}
+
+/** Ad clicks and orders per day for each listing with its own campaigns. */
+export async function loadListingAdDays(supabase: SupabaseClient, from: string, to: string) {
+  const [campaigns, days] = await Promise.all([loadCampaigns(supabase), loadCampaignAdDays(supabase, from, to)])
+  return adDaysByListing(
+    campaigns.map((row) => ({ campaignId: Number(row.campaign_id), itemIds: row.item_ids.map(Number) })),
+    days.map((row) => ({
+      campaignId: Number(row.campaign_id),
+      date: row.date,
+      clicks: Number(row.clicks),
+      directOrders: Number(row.direct_orders),
+    }))
   )
 }

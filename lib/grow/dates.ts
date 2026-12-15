@@ -21,6 +21,12 @@ export function daysInclusive(start: string, end: string): number {
   return Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1
 }
 
+/** The Monday of the date's week. */
+export function mondayOf(date: string): string {
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
+  return addDays(date, -((weekday + 6) % 7))
+}
+
 /** Periods end yesterday: today's sales and ads are still coming in. */
 export function resolvePeriod(key: string | undefined, today: string): Period {
   const yesterday = addDays(today, -1)

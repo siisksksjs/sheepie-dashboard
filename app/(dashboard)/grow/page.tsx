@@ -1,11 +1,13 @@
 import type { Metadata } from "next"
 
 import { AdsTab } from "@/components/grow/ads-tab"
+import { CustomersTab } from "@/components/grow/customers-tab"
 import { GROW_TABS, GrowTabs, type GrowTab } from "@/components/grow/grow-tabs"
+import { ListingsTab } from "@/components/grow/listings-tab"
 import { ProfitTab } from "@/components/grow/profit-tab"
 import { PageHeader } from "@/components/ui/page"
 import { jakartaDate, resolvePeriod } from "@/lib/grow/dates"
-import { getAdsTab, getProfitTab } from "@/lib/grow/queries"
+import { getAdsTab, getCustomersTab, getListingsTab, getProfitTab } from "@/lib/grow/queries"
 
 export const metadata: Metadata = {
   title: "Grow",
@@ -32,6 +34,8 @@ export default async function GrowPage({ searchParams }: { searchParams: Promise
       </div>
       {tab === "profit" && <ProfitTab period={period} {...await getProfitTab(period, today)} />}
       {tab === "ads" && <AdsTab {...await getAdsTab(now)} />}
+      {tab === "listings" && <ListingsTab {...await getListingsTab(today)} />}
+      {tab === "customers" && <CustomersTab {...await getCustomersTab()} />}
     </div>
   )
 }

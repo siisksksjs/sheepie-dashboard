@@ -1,4 +1,4 @@
-import { addDays, jakartaDate } from "@/lib/grow/dates"
+import { addDays, jakartaDate, mondayOf } from "@/lib/grow/dates"
 import { ShopeeApiError } from "../client"
 import { buyerKey } from "./buyer-key"
 import type { InsightsClient } from "./client"
@@ -120,11 +120,6 @@ export const hourlyAds: Part = async ({ client, store, now }) => {
   const running = campaigns.filter((campaign) => campaign.status === "ongoing").map((campaign) => campaign.campaignId)
   if (running.length === 0) return
   await store.saveCampaignDays(await client.getCampaignAdDays(running, addDays(today, -1), today))
-}
-
-function mondayOf(date: string): string {
-  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
-  return addDays(date, -((weekday + 6) % 7))
 }
 
 export const weeklyKeywords: Part = async ({ client, store, now }) => {

@@ -1,11 +1,21 @@
+import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { createClient } from "@/lib/supabase/server"
 import type { AdDay } from "@/lib/shopee/insights/client"
-import type { GrowEventRow, ShopeeAdShopDailyRow } from "@/lib/types/database.types"
-import { addDays, daysInclusive, jakartaDate, type Period } from "./dates"
+import type {
+  GrowEventRow,
+  ShopeeAdShopDailyRow,
+  ShopeeKeywordRow,
+  ShopeeListingDailyRow,
+  ShopeeReviewRow,
+} from "@/lib/types/database.types"
+import { checkAdConversion, viewConversion, type ConversionCheck, type ViewConversion } from "./conversion"
+import { addDays, daysInclusive, jakartaDate, mondayOf, type Period } from "./dates"
 import { buildRecap, type DayTotals, type GrowEvent, type Recap } from "./events"
+import { compareKeywords, keywordInTitle, type KeywordChange } from "./keywords"
 import {
   loadCampaignAdDays,
   loadCampaigns,
+  loadListingAdDays,
   loadListingRows,
   loadOrders,
   loadProducts,
@@ -14,13 +24,21 @@ import {
   type DatedOrder,
 } from "./load"
 import { balanceRunway } from "./pace"
-import { rowLabel } from "./products"
+import { PRODUCT_ROWS, rowForSku, rowLabel, type ProductRowKey } from "./products"
 import { buildProfit, type ProfitReport } from "./profit"
+import { reviewTopics, type ReviewTopic } from "./reviews"
 
 const RECAPS = 6
 /** Enough ordinary days before the oldest shown event: 28, plus the sale days skipped among them. */
 const RECAP_LEAD_DAYS = 60
 const AD_WINDOW_DAYS = 28
+/** Shopee's view count appears to cover the last 30 days. */
+const VIEW_WINDOW_DAYS = 30
+/** Long enough to find 30 readings even when some days failed. */
+const READING_DAYS = 60
+const CONVERSION_DAYS = 35
+const KEYWORD_WEEKS = 5
+const REVIEW_WEEKS = 12
 /** The route stops at 5 minutes, so a longer "running" was cut off. */
 const CUT_OFF_MS = 10 * 60_000
 
@@ -233,7 +251,7 @@ export async function getAdsTab(now: Date): Promise<{
         return {
           id,
           name: row.name,
-          rowLabel: only ? rowLabel(only) : "Several products",
+          rowLabel: only ? rowLabel(only) : "No single product",
           status: row.status,
           budget: Number(row.daily_budget),
           spendToday: sums?.today ?? 0,
@@ -245,5 +263,185 @@ export async function getAdsTab(now: Date): Promise<{
       .sort((a, b) => Number(b.status === "ongoing") - Number(a.status === "ongoing") || b.spend28 - a.spend28),
     trend: shopDays.map(toAdDay),
     freshness: { today: freshness.ads_hourly, history: freshness.ads },
+  }
+}
+
+export type ListingKeyword = KeywordChange & { inTitle: boolean }
+export type ListingView = {
+  itemId: number
+  name: string
+  rowLabel: string
+  rating: number
+  reviewCount: number
+  ad: ConversionCheck
+  /** Null when the listing's orders cannot be told apart from another listing's. */
+  view: ViewConversion | null
+  keywords: ListingKeyword[]
+}
+export type ReviewView = {
+  id: number
+  product: string
+  stars: number
+  body: string | null
+  topics: ReviewTopic[]
+  /** Jakarta date. */
+  day: string
+}
+
+const productLabel = (row: ProductRowKey | null | undefined) => (row ? rowLabel(row) : "No single product")
+
+function keywordsFor(itemId: number, name: string, rows: ShopeeKeywordRow[]): ListingKeyword[] {
+  const byWeek = new Map<string, ShopeeKeywordRow[]>()
+  for (const row of rows) {
+    if (Number(row.item_id) === itemId) byWeek.set(row.week, [...(byWeek.get(row.week) ?? []), row])
+  }
+  const [latest, before] = [...byWeek.keys()].sort().reverse()
+  const week = (key: string | undefined) =>
+    key === undefined
+      ? null
+      : (byWeek.get(key) ?? []).map((row) => ({
+          keyword: row.keyword,
+          searchVolume: Number(row.search_volume),
+          suggestedBid: Number(row.suggested_bid),
+          qualityScore: Number(row.quality_score),
+        }))
+  return compareKeywords(week(latest) ?? [], week(before)).map((keyword) => ({
+    ...keyword,
+    inTitle: keywordInTitle(keyword.keyword, name),
+  }))
+}
+
+export async function getListingsTab(today: string): Promise<{
+  listings: ListingView[]
+  lowReviews: ReviewView[]
+  textReviews: ReviewView[]
+  reviewsPerWeek: { week: string; count: number }[]
+  freshness: Record<"listings" | "reviews" | "keywords", Freshness>
+}> {
+  const supabase = await createClient()
+  const yesterday = addDays(today, -1)
+  const { bundleSkus, costs } = await loadProducts(supabase)
+  const [listingRow, readings, orders, adDays, keywords, reviews, freshness] = await Promise.all([
+    loadListingRows(supabase, bundleSkus),
+    fetchAllRows<ShopeeListingDailyRow>(() =>
+      supabase
+        .from("shopee_listing_daily")
+        .select("*")
+        .gte("date", addDays(today, -READING_DAYS))
+        .order("date", { ascending: false })
+        .order("item_id")
+    ).then(must),
+    loadOrders(supabase, addDays(today, -VIEW_WINDOW_DAYS), yesterday, costs),
+    loadListingAdDays(supabase, addDays(today, -CONVERSION_DAYS), yesterday),
+    fetchAllRows<ShopeeKeywordRow>(() =>
+      supabase
+        .from("shopee_keywords")
+        .select("*")
+        .gte("week", addDays(today, -7 * KEYWORD_WEEKS))
+        .order("week")
+        .order("item_id")
+        .order("keyword")
+    ).then(must),
+    fetchAllRows<ShopeeReviewRow>(() =>
+      supabase
+        .from("shopee_reviews")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("comment_id", { ascending: false })
+    ).then(must),
+    getFreshness(["listings", "reviews", "keywords"]),
+  ])
+
+  const live = readings.filter((row) => row.date === readings[0].date && row.status === "NORMAL")
+  const liveWithRow = (row: ProductRowKey) => live.filter((listing) => listingRow.get(Number(listing.item_id)) === row).length
+  const ordersWith = (row: ProductRowKey) =>
+    orders.filter((order) => order.lines.some((line) => rowForSku(line.sku, bundleSkus) === row)).length
+
+  const views = reviews.map(
+    (row): ReviewView => ({
+      id: Number(row.comment_id),
+      product: productLabel(listingRow.get(Number(row.item_id))),
+      stars: row.stars,
+      body: row.body,
+      topics: reviewTopics(row.body),
+      day: jakartaDate(new Date(row.created_at)),
+    })
+  )
+  const thisWeek = mondayOf(today)
+  const perWeek = new Map(Array.from({ length: REVIEW_WEEKS }, (_, i) => [addDays(thisWeek, -7 * (REVIEW_WEEKS - 1 - i)), 0]))
+  for (const { day } of views) {
+    const week = mondayOf(day)
+    if (perWeek.has(week)) perWeek.set(week, (perWeek.get(week) ?? 0) + 1)
+  }
+
+  return {
+    listings: live
+      .sort((a, b) => Number(b.views) - Number(a.views))
+      .map((listing): ListingView => {
+        const itemId = Number(listing.item_id)
+        const row = listingRow.get(itemId)
+        return {
+          itemId,
+          name: listing.item_name,
+          rowLabel: productLabel(row),
+          rating: Number(listing.rating),
+          reviewCount: listing.review_count,
+          ad: checkAdConversion(adDays.get(itemId) ?? [], yesterday),
+          view:
+            row && liveWithRow(row) === 1
+              ? viewConversion(
+                  Number(listing.views),
+                  ordersWith(row),
+                  readings.filter((reading) => Number(reading.item_id) === itemId).length
+                )
+              : null,
+          keywords: keywordsFor(itemId, listing.item_name, keywords),
+        }
+      }),
+    lowReviews: views.filter((review) => review.stars <= 3),
+    textReviews: views.filter((review) => review.body !== null),
+    reviewsPerWeek: [...perWeek].map(([week, count]) => ({ week, count })),
+    freshness: { listings: freshness.listings, reviews: freshness.reviews, keywords: freshness.keywords },
+  }
+}
+
+export async function getCustomersTab(): Promise<{
+  since: string | null
+  buyers: number
+  repeatBuyers: number
+  repeatRate: number | null
+  medianDays: number | null
+  secondOrder: { label: string; orders: number }[]
+  freshness: Freshness
+}> {
+  const supabase = await createClient()
+  const [{ bundleSkus }, totals, freshness] = await Promise.all([
+    loadProducts(supabase),
+    supabase.rpc("get_shopee_repeat_buyers"),
+    getFreshness(["buyers"]),
+  ])
+  const data = must(totals) as {
+    since: string | null
+    buyers: number
+    repeat_buyers: number
+    median_days_between: number | null
+    second_order: { sku: string; orders: number }[]
+  }
+  const byRow = new Map<ProductRowKey, number>()
+  for (const { sku, orders } of data.second_order) {
+    const row = rowForSku(sku, bundleSkus)
+    byRow.set(row, (byRow.get(row) ?? 0) + orders)
+  }
+  return {
+    since: data.since,
+    buyers: data.buyers,
+    repeatBuyers: data.repeat_buyers,
+    repeatRate: data.buyers > 0 ? data.repeat_buyers / data.buyers : null,
+    medianDays: data.median_days_between,
+    secondOrder: PRODUCT_ROWS.flatMap(({ key, label }) => {
+      const orders = byRow.get(key)
+      return orders ? [{ label, orders }] : []
+    }).sort((a, b) => b.orders - a.orders),
+    freshness: freshness.buyers,
   }
 }

@@ -6,9 +6,10 @@ import { formatDay, formatPercent } from "@/lib/grow/format"
 import type { ProfitReport, ProfitRow } from "@/lib/grow/profit"
 import type { Freshness } from "@/lib/grow/queries"
 import { cn, formatCurrency } from "@/lib/utils"
-import { DataNote, Empty, GrowSection, Money, Tag, Warning } from "./data-note"
+import { DataNote, Empty, GrowSection, Money, Warning } from "./data-note"
 import { PeriodPicker } from "./grow-tabs"
 import { RecapCard } from "./recap-card"
+import { Tag } from "./tag"
 
 const AMOUNTS = [
   { key: "sales", label: "Sales" },

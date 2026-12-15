@@ -3,7 +3,8 @@ import { balanceIsLow } from "@/lib/grow/pace"
 import type { AdsTabCampaign, getAdsTab } from "@/lib/grow/queries"
 import { formatCurrency } from "@/lib/utils"
 import { AdsTrend } from "./ads-trend"
-import { DataNote, Empty, GrowSection, Money, Tag } from "./data-note"
+import { DataNote, Empty, GrowSection, Money } from "./data-note"
+import { Tag } from "./tag"
 
 const STATUS_LABELS: Record<string, string> = {
   ongoing: "Running",

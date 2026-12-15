@@ -1,7 +1,6 @@
 import { AlertTriangle } from "lucide-react"
 import type { ReactNode } from "react"
 
-import { badgeVariants } from "@/components/ui/badge"
 import { formatMoment } from "@/lib/grow/format"
 import type { Freshness } from "@/lib/grow/queries"
 import { formatCurrency } from "@/lib/utils"
@@ -60,11 +59,6 @@ export function GrowSection({
 
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-6 text-sm text-muted-foreground">{children}</p>
-}
-
-/** The dashboard badge as a span, so it can sit inside a paragraph. */
-export function Tag({ variant, children }: { variant: "warning" | "destructive" | "success" | "secondary" | "outline"; children: ReactNode }) {
-  return <span className={badgeVariants({ variant })}>{children}</span>
 }
 
 /** An amount for a Stat tile that never breaks in the middle on a phone. */

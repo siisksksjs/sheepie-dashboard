@@ -1,10 +1,18 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 
 import { escapeHtml, sendDashboardEmail } from "@/lib/shopee/alerts"
-import { adDaysByListing, checkAdConversion } from "./conversion"
+import { checkAdConversion } from "./conversion"
 import { addDays, jakartaDate, jakartaHour } from "./dates"
 import { formatPercent } from "./format"
-import { loadCampaignAdDays, loadCampaigns, loadListingRows, loadProducts, loadShopAdDays, must } from "./load"
+import {
+  loadCampaignAdDays,
+  loadCampaigns,
+  loadListingAdDays,
+  loadListingRows,
+  loadProducts,
+  loadShopAdDays,
+  must,
+} from "./load"
 import { balanceIsLow, balanceRunway, budgetUsedEarly } from "./pace"
 import { rowLabel } from "./products"
 import { formatCurrency } from "@/lib/utils"
@@ -147,19 +155,7 @@ async function findConversionDrops(
   productName: (itemId: number) => string
 ): Promise<DigestItem[]> {
   const yesterday = addDays(today, -1)
-  const [campaigns, days] = await Promise.all([
-    loadCampaigns(supabase),
-    loadCampaignAdDays(supabase, addDays(today, -35), yesterday),
-  ])
-  const byListing = adDaysByListing(
-    campaigns.map((row) => ({ campaignId: Number(row.campaign_id), itemIds: row.item_ids.map(Number) })),
-    days.map((row) => ({
-      campaignId: Number(row.campaign_id),
-      date: row.date,
-      clicks: Number(row.clicks),
-      directOrders: Number(row.direct_orders),
-    }))
-  )
+  const byListing = await loadListingAdDays(supabase, addDays(today, -35), yesterday)
   return [...byListing].flatMap(([itemId, listingDays]): DigestItem[] => {
     const { recent, before, dropped } = checkAdConversion(listingDays, yesterday)
     if (!dropped) return []

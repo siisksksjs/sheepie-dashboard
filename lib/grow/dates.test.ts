@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { addDays, daysInclusive, jakartaDate, jakartaHour, resolvePeriod } from "./dates"
+import { addDays, daysInclusive, jakartaDate, jakartaHour, mondayOf, resolvePeriod } from "./dates"
 
 describe("Jakarta dates", () => {
   it("rolls over at 17:00 UTC", () => {
@@ -14,6 +14,12 @@ describe("Jakarta dates", () => {
     expect(addDays("2026-12-31", 1)).toBe("2027-01-01")
     expect(addDays("2027-03-01", -1)).toBe("2027-02-28")
     expect(daysInclusive("2026-11-17", "2026-12-14")).toBe(28)
+  })
+})
+
+describe("mondayOf", () => {
+  it("finds the Monday of a date's week", () => {
+    expect(["2026-12-14", "2026-12-20", "2027-01-01"].map(mondayOf)).toEqual(["2026-12-14", "2026-12-14", "2026-12-28"])
   })
 })
 

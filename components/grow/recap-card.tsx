@@ -1,7 +1,8 @@
 import type { Recap } from "@/lib/grow/events"
 import { formatDay } from "@/lib/grow/format"
 import { formatCurrency } from "@/lib/utils"
-import { Empty, GrowSection, Tag } from "./data-note"
+import { Empty, GrowSection } from "./data-note"
+import { Tag } from "./tag"
 
 const count = (value: number) => value.toLocaleString("id-ID")
 const FIELDS = [
