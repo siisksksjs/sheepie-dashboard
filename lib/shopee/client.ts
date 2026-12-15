@@ -145,6 +145,9 @@ export function createShopeeClient(opts: {
   }
 
   return {
+    /** Signed request for callers that bring their own endpoint rules (the insights client). */
+    request: call,
+
     buildAuthUrl(redirect: string): string {
       return buildUrl("/api/v2/shop/auth_partner", null, { redirect })
     },

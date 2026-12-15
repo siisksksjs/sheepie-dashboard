@@ -1,0 +1,234 @@
+import { describe, expect, it } from "vitest"
+
+import { ShopeeApiError } from "../client"
+import { ALLOWED_PATHS, assertAllowed, createInsightsClient } from "./client"
+
+const auth = { shopId: 1, accessToken: "tok" }
+type Params = Record<string, string | number>
+type Call = { method: string; name: string; params: Params }
+
+function setup(respond: (name: string, params: Params) => unknown) {
+  const calls: Call[] = []
+  const request = async (method: "GET" | "POST", path: string, _auth: unknown, options: { params?: Params } = {}) => {
+    const name = path.replace("/api/v2/", "")
+    calls.push({ method, name, params: options.params ?? {} })
+    return respond(name, options.params ?? {}) as Record<string, unknown>
+  }
+  return { calls, client: createInsightsClient({ request }, auth) }
+}
+
+const range = (n: number, from = 1) => Array.from({ length: n }, (_, i) => i + from)
+
+describe("read-only guard", () => {
+  it("allows exactly 12 reading endpoints", () => {
+    expect(ALLOWED_PATHS.size).toBe(12)
+    for (const path of ALLOWED_PATHS) expect(path.split("/").pop()).toMatch(/^get_/)
+  })
+
+  it("refuses anything else", () => {
+    expect(() => assertAllowed("/api/v2/product/update_stock")).toThrow(
+      "Shopee endpoint not allowed: /api/v2/product/update_stock"
+    )
+    expect(() => assertAllowed("/api/v2/auth/access_token/get")).toThrow(/not allowed/)
+  })
+
+  it("every method only sends GET requests to allowed endpoints", async () => {
+    const responses: Record<string, unknown> = {
+      "ads/get_total_balance": { response: { total_balance: 5 } },
+      "ads/get_shop_toggle_info": { response: { auto_top_up: false } },
+      "ads/get_product_level_campaign_id_list": { response: { campaign_list: [{ campaign_id: 1 }] } },
+      "ads/get_product_level_campaign_setting_info": { response: { campaign_list: [] } },
+      "ads/get_all_cpc_ads_daily_performance": { response: [] },
+      "ads/get_product_campaign_daily_performance": { response: [] },
+      "ads/get_recommended_keyword_list": { response: {} },
+      "product/get_item_list": { response: { item: [{ item_id: 1 }] } },
+      "product/get_item_base_info": { response: { item_list: [] } },
+      "product/get_item_extra_info": { response: { item_list: [] } },
+      "product/get_comment": { response: { item_comment_list: [], more: false } },
+      "order/get_order_detail": { response: { order_list: [] } },
+    }
+    const { calls, client } = setup((name) => responses[name])
+    await client.getBalance()
+    await client.getAutoTopUp()
+    await client.listCampaigns()
+    await client.getShopAdDays("2026-12-01", "2026-12-02")
+    await client.getCampaignAdDays([1], "2026-12-01", "2026-12-02")
+    await client.listListings()
+    await client.getReviewPage("")
+    await client.getBuyerIds(["SN"])
+    await client.getKeywords(1)
+    expect(new Set(calls.map((c) => `/api/v2/${c.name}`))).toEqual(ALLOWED_PATHS)
+    expect(calls.every((c) => c.method === "GET")).toBe(true)
+  })
+})
+
+describe("ads", () => {
+  it("converts dates both ways and rounds money to whole rupiah", async () => {
+    const { calls, client } = setup(() => ({
+      response: [
+        {
+          date: "17-11-2026", expense: 350000.4, impression: 4410, clicks: 161,
+          direct_order: 4, direct_gmv: 1232000, broad_order: 7, broad_gmv: 2150000,
+        },
+      ],
+    }))
+    expect(await client.getShopAdDays("2026-11-17", "2026-12-14")).toEqual([
+      {
+        date: "2026-11-17", spend: 350000, impressions: 4410, clicks: 161,
+        directOrders: 4, directGmv: 1232000, broadOrders: 7, broadGmv: 2150000,
+      },
+    ])
+    expect(calls[0].params).toEqual({ start_date: "17-11-2026", end_date: "14-12-2026" })
+  })
+
+  it("refuses a single-day range before calling Shopee", async () => {
+    const { calls, client } = setup(() => ({ response: [] }))
+    await expect(client.getShopAdDays("2026-12-01", "2026-12-01")).rejects.toThrow(/start and end/)
+    await expect(client.getCampaignAdDays([1], "2026-12-01", "2026-12-01")).rejects.toThrow(/start and end/)
+    expect(calls).toHaveLength(0)
+  })
+
+  it("asks for campaigns 100 at a time", async () => {
+    const { calls, client } = setup(() => ({ response: [] }))
+    await client.getCampaignAdDays(range(130), "2026-12-01", "2026-12-02")
+    expect(calls.map((c) => String(c.params.campaign_id_list).split(",").length)).toEqual([100, 30])
+  })
+
+  it.each([
+    ["an array holding the shop", (shop: unknown) => [shop]],
+    ["a bare shop object", (shop: unknown) => shop],
+  ])("reads campaign days from %s", async (_label, wrap) => {
+    const shop = {
+      shop_id: 1,
+      campaign_list: [{ campaign_id: 9, metrics_list: [{ date: "14-12-2026", expense: 54328, clicks: 3 }] }],
+    }
+    const { client } = setup(() => ({ response: wrap(shop) }))
+    expect(await client.getCampaignAdDays([9], "2026-12-13", "2026-12-14")).toEqual([
+      {
+        campaignId: 9, date: "2026-12-14", spend: 54328, impressions: 0, clicks: 3,
+        directOrders: 0, directGmv: 0, broadOrders: 0, broadGmv: 0,
+      },
+    ])
+  })
+
+  it("pages through campaigns and reads their settings", async () => {
+    const { client } = setup((name, params) => {
+      if (name === "ads/get_product_level_campaign_id_list")
+        return Number(params.offset) === 0
+          ? { response: { has_next_page: true, campaign_list: [{ campaign_id: 1 }] } }
+          : { response: { has_next_page: false, campaign_list: [{ campaign_id: 2 }] } }
+      return {
+        response: {
+          campaign_list: String(params.campaign_id_list).split(",").map((id) => ({
+            campaign_id: Number(id),
+            common_info: {
+              ad_type: "manual", ad_name: `Ad ${id}`, campaign_status: "ongoing",
+              bidding_method: "auto", campaign_budget: 150000, item_id_list: [77],
+            },
+          })),
+        },
+      }
+    })
+    expect(await client.listCampaigns()).toEqual(
+      [1, 2].map((id) => ({
+        campaignId: id, itemIds: [77], name: `Ad ${id}`, status: "ongoing",
+        adType: "manual", biddingMethod: "auto", dailyBudget: 150000,
+      }))
+    )
+  })
+})
+
+describe("malformed answers", () => {
+  it("fail instead of looking like empty data", async () => {
+    const { client } = setup(() => ({ request_id: "x" }))
+    for (const attempt of [
+      client.getBalance(),
+      client.getShopAdDays("2026-12-01", "2026-12-02"),
+      client.getCampaignAdDays([1], "2026-12-01", "2026-12-02"),
+      client.listListings(),
+      client.getReviewPage(""),
+      client.getBuyerIds(["SN"]),
+    ]) {
+      const error = await attempt.catch((e) => e)
+      expect(error).toBeInstanceOf(ShopeeApiError)
+      expect(error.code).toBe("http_malformed")
+    }
+  })
+})
+
+describe("listings", () => {
+  it("reads live and unlisted listings with their counts", async () => {
+    const { calls, client } = setup((name, params) => {
+      if (name === "product/get_item_list")
+        return params.item_status === "NORMAL"
+          ? { response: { item: range(60).map((item_id) => ({ item_id })), has_next_page: false } }
+          : { response: { total_count: 0, has_next_page: false } }
+      const ids = String(params.item_id_list).split(",").map(Number)
+      return name === "product/get_item_base_info"
+        ? { response: { item_list: ids.map((id) => ({ item_id: id, item_name: `L${id}`, item_status: "NORMAL" })) } }
+        : { response: { item_list: ids.map((id) => ({ item_id: id, views: 9, likes: 2, sale: 1, rating_star: 4.96, comment_count: 3 })) } }
+    })
+    const listings = await client.listListings()
+    expect(listings).toHaveLength(60)
+    expect(listings[0]).toEqual({
+      itemId: 1, name: "L1", status: "NORMAL", views: 9, likes: 2, sold: 1, rating: 4.96, reviewCount: 3,
+    })
+    const detailCalls = calls.filter((c) => c.name === "product/get_item_extra_info")
+    expect(detailCalls.map((c) => String(c.params.item_id_list).split(",").length)).toEqual([50, 10])
+  })
+})
+
+describe("reviews", () => {
+  it("keeps the review and drops who wrote it", async () => {
+    const { client } = setup(() => ({
+      response: {
+        more: true,
+        next_cursor: "100",
+        item_comment_list: [
+          {
+            comment_id: 5, item_id: 7, model_id: 0, model_id_list: [70], rating_star: 5,
+            comment: "  ", create_time: 1797315772, buyer_username: "someone", order_sn: "SN1",
+          },
+        ],
+      },
+    }))
+    const page = await client.getReviewPage("")
+    expect(page.nextCursor).toBe("100")
+    expect(page.reviews).toEqual([
+      { commentId: 5, itemId: 7, modelId: 70, stars: 5, body: null, createdAt: new Date(1797315772000) },
+    ])
+  })
+
+  it("ends when Shopee has no more", async () => {
+    const { client } = setup(() => ({ response: { more: false, next_cursor: "", item_comment_list: [] } }))
+    expect(await client.getReviewPage("100")).toEqual({ reviews: [], nextCursor: null })
+  })
+})
+
+describe("buyers", () => {
+  it("asks only for the buyer ID, 50 orders at a time", async () => {
+    const { calls, client } = setup((_name, params) => ({
+      response: {
+        order_list: String(params.order_sn_list).split(",").map((order_sn, i) => ({
+          order_sn, ...(i === 0 ? {} : { buyer_user_id: 900 + i }),
+        })),
+      },
+    }))
+    const buyers = await client.getBuyerIds(range(60).map((n) => `SN${n}`))
+    expect(calls.map((c) => String(c.params.order_sn_list).split(",").length)).toEqual([50, 10])
+    expect(calls[0].params.response_optional_fields).toBe("buyer_user_id")
+    expect(buyers.has("SN1")).toBe(false)
+    expect(buyers.get("SN2")).toBe(901)
+  })
+})
+
+describe("keywords", () => {
+  it("maps suggestions", async () => {
+    const { client } = setup(() => ({
+      response: { suggested_keyword_list: [{ keyword: "bantal", quality_score: 10, search_volume: 791760, suggested_bid: 200 }] },
+    }))
+    expect(await client.getKeywords(1)).toEqual([
+      { keyword: "bantal", searchVolume: 791760, suggestedBid: 200, qualityScore: 10 },
+    ])
+  })
+})
