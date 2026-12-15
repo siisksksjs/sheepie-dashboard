@@ -1,4 +1,4 @@
-import { BarChart3, Boxes, CloudSun, FileText, Goal, MousePointerClick, Package, ShoppingBag, Truck, type LucideIcon } from "lucide-react"
+import { BarChart3, Boxes, CloudSun, FileText, Goal, MousePointerClick, Package, ShoppingBag, TrendingUp, Truck, type LucideIcon } from "lucide-react"
 
 export type NavItem = { href: string; label: string; icon: LucideIcon }
 
@@ -21,6 +21,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
   {
     label: "Growth",
     items: [
+      { href: "/grow", label: "Grow", icon: TrendingUp },
       { href: "/reports", label: "Reports", icon: BarChart3 },
       { href: "/kpi", label: "KPI", icon: Goal },
       { href: "/bio-analytics", label: "Bio analytics", icon: MousePointerClick },
@@ -28,7 +29,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
   },
 ]
 
-export const MORE_HREFS = ["/more", "/ledger", "/restock", "/reports", "/kpi", "/bio-analytics"]
+export const MORE_HREFS = ["/more", "/ledger", "/restock", "/grow", "/reports", "/kpi", "/bio-analytics"]
 
 export function isActive(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`)
