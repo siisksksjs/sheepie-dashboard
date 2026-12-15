@@ -99,7 +99,7 @@ export function buildProfit(input: {
     sumsFor(only ?? "unassigned").ads += spend
     campaignTotal += spend
   }
-  // Spend Shopee counts but no longer lists under a campaign.
+  // Spend in Shopee's shop total that it lists under no product campaign.
   const missing = input.shopAdTotal - campaignTotal
   if (missing >= ROUNDING_LIMIT) sumsFor("unassigned").ads += missing
 

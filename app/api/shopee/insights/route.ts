@@ -1,0 +1,38 @@
+import { NextResponse, type NextRequest } from "next/server"
+
+import { createInsightJobDeps } from "@/lib/shopee/insights/deps"
+import { runInsightJob, type InsightJob } from "@/lib/shopee/insights/run"
+import { secretsMatch } from "@/lib/shopee/secret-compare"
+
+export const runtime = "nodejs"
+export const dynamic = "force-dynamic"
+/** The first daily run reads about six months of ads. */
+export const maxDuration = 300
+
+const NO_STORE = { "cache-control": "no-store" }
+const JOBS: readonly string[] = ["ads_hourly", "daily", "weekly"] satisfies InsightJob[]
+
+/** Read-only Shopee collection, called by pg_cron. Never refreshes tokens. */
+export async function POST(request: NextRequest) {
+  const secret = process.env.SHOPEE_SYNC_SECRET
+  if (!secret) {
+    console.error("Shopee insights: SHOPEE_SYNC_SECRET is not set")
+    return NextResponse.json({ error: "server_misconfigured" }, { status: 500, headers: NO_STORE })
+  }
+  if (!secretsMatch(request.headers.get("x-shopee-sync-secret"), secret)) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401, headers: NO_STORE })
+  }
+
+  const body: unknown = await request.json().catch(() => null)
+  const job = (body as { job?: unknown } | null)?.job
+  if (typeof job !== "string" || !JOBS.includes(job)) {
+    return NextResponse.json({ error: "unknown_job" }, { status: 400, headers: NO_STORE })
+  }
+
+  try {
+    return NextResponse.json(await runInsightJob(job as InsightJob, createInsightJobDeps()), { headers: NO_STORE })
+  } catch (error) {
+    console.error(`Shopee insights ${job} failed: ${error instanceof Error ? error.message : "Unknown error"}`)
+    return NextResponse.json({ error: "job_failed" }, { status: 500, headers: NO_STORE })
+  }
+}

@@ -16,12 +16,13 @@ describe("isPublicShopeeApiPath", () => {
     expect(isPublicShopeeApiPath("/api/shopee/push")).toBe(true)
     expect(isPublicShopeeApiPath("/api/shopee/sync")).toBe(true)
     expect(isPublicShopeeApiPath("/api/shopee/token")).toBe(true)
+    expect(isPublicShopeeApiPath("/api/shopee/insights")).toBe(true)
     expect(isPublicShopeeApiPath("/api/shopee/connect")).toBe(false)
     expect(isPublicShopeeApiPath("/api/shopee/callback")).toBe(false)
   })
 
   it("only matches the exact paths", () => {
-    for (const path of ["/api/shopee", "/api/shopee/", "/api/shopee/push/x", "/api/shopee/pushx", "/x/api/shopee/sync"]) {
+    for (const path of ["/api/shopee", "/api/shopee/", "/api/shopee/push/x", "/api/shopee/pushx", "/api/shopee/insights/x", "/x/api/shopee/sync"]) {
       expect(isPublicShopeeApiPath(path)).toBe(false)
     }
   })
@@ -29,7 +30,7 @@ describe("isPublicShopeeApiPath", () => {
 
 describe("updateSession", () => {
   it("lets public Shopee endpoints through without a session", async () => {
-    for (const path of ["/api/shopee/push", "/api/shopee/sync", "/api/shopee/token"]) {
+    for (const path of ["/api/shopee/push", "/api/shopee/sync", "/api/shopee/token", "/api/shopee/insights"]) {
       const response = await updateSession(new NextRequest(`https://dashboard.sheepiesleep.com${path}`))
       expect(response.status).toBe(200)
       expect(response.headers.get("location")).toBeNull()
