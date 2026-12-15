@@ -37,3 +37,27 @@ describe("shopee insights tables migration", () => {
     expect(sql).not.toMatch(/order_sn/i)
   })
 })
+
+describe("shopee insights schedule migration", () => {
+  const source = () => readFile("supabase/migrations/20261215000200_schedule_shopee_insights.sql", "utf8")
+
+  // Jakarta is UTC+7: hourly at :20, daily at 05:30 and 06:30 and again at 07:30, Mondays at 06:00, the email at 08:00.
+  it.each([
+    ["shopee-insights-ads-hourly", "20 * * * *", "ads_hourly"],
+    ["shopee-insights-daily", "30 22,23 * * *", "daily"],
+    ["shopee-insights-daily-retry", "30 0 * * *", "daily"],
+    ["shopee-insights-weekly", "0 23 * * 0", "weekly"],
+    ["shopee-insights-digest", "0 1 * * *", "digest"],
+  ])("schedules %s", async (name, schedule, job) => {
+    expect(await source()).toContain(`('${name}', '${schedule}', '${job}')`)
+  })
+
+  it("replaces existing jobs and calls the route with the stored secret", async () => {
+    const sql = await source()
+    expect(sql.indexOf("cron.unschedule")).toBeGreaterThan(-1)
+    expect(sql.indexOf("cron.unschedule")).toBeLessThan(sql.indexOf("cron.schedule("))
+    expect(sql).toContain("https://dashboard.sheepiesleep.com/api/shopee/insights")
+    expect(sql).toContain("'x-shopee-sync-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'shopee_sync_secret')")
+    expect(sql).toContain("timeout_milliseconds := 290000")
+  })
+})
