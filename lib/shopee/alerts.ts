@@ -30,7 +30,7 @@ function within24h(at: Date | null, now: Date): boolean {
 }
 
 /** Escapes text from Shopee or error messages before it goes into an email body. */
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -110,7 +110,8 @@ async function postEmail(
   }
 }
 
-async function sendEmail(email: { subject: string; html: string }, deps: EmailDeps): Promise<void> {
+/** Sends one email to every dashboard user. */
+export async function sendDashboardEmail(email: { subject: string; html: string }, deps: EmailDeps): Promise<void> {
   await postEmail(await prepareEmail(deps.supabase), email, deps.fetchImpl)
 }
 
@@ -150,7 +151,7 @@ export async function sendSyncFailureEmail(
   deps: EmailDeps
 ): Promise<void> {
   if (result.status === "needs_reconnect") {
-    await sendEmail({ subject: NEEDS_RECONNECT_SUBJECT, html: `<p>${NEEDS_RECONNECT_SENTENCE}</p>${SETTINGS_LINK}` }, deps)
+    await sendDashboardEmail({ subject: NEEDS_RECONNECT_SUBJECT, html: `<p>${NEEDS_RECONNECT_SENTENCE}</p>${SETTINGS_LINK}` }, deps)
     return
   }
   if (result.status !== "failed") return
@@ -161,7 +162,7 @@ export async function sendSyncFailureEmail(
     `It tries again every 15 minutes.</p>` +
     `<p>Error: ${escapeHtml(result.error ?? "Unknown error")}</p>` +
     SETTINGS_LINK
-  await sendEmail({ subject: SYNC_FAILED_SUBJECT, html }, deps)
+  await sendDashboardEmail({ subject: SYNC_FAILED_SUBJECT, html }, deps)
 }
 
 function describeFailedOrder(order: ShopeeFailedOrder): string {
@@ -189,7 +190,7 @@ export async function sendOrderFailureEmail(failed: ShopeeFailedOrder[], deps: E
     `<p>${lines}</p>` +
     `<p>Errors retry every 15 minutes. Unmapped products sync once they are mapped on the settings page.</p>` +
     SETTINGS_LINK
-  await sendEmail({ subject, html }, deps)
+  await sendDashboardEmail({ subject, html }, deps)
 }
 
 /**

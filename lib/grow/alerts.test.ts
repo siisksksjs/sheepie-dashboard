@@ -1,0 +1,211 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { sendMorningDigest, sendPaceAlerts } from "./alerts"
+import { addDays } from "./dates"
+import { fakeSupabase } from "./test-helpers"
+
+const TODAY = "2026-12-15" // a Tuesday
+const HOUR = 3_600_000
+
+function setup(overrides: Record<string, Record<string, unknown>[]> = {}, startedAt = "2026-12-15T07:20:00Z") {
+  let now = new Date(startedAt)
+  const tables: Record<string, Record<string, unknown>[]> = {
+    products: [{ sku: "Lumi-001", is_bundle: false, cost_per_unit: 1 }],
+    shopee_listing_map: [{ item_id: 10, model_id: 1, sku: "Lumi-001" }],
+    shopee_ad_campaigns: [],
+    shopee_ad_daily: [],
+    shopee_ad_shop_daily: Array.from({ length: 7 }, (_, i) => ({ date: addDays(TODAY, -i - 1), spend: 100_000 })),
+    shopee_ad_balance: [{ read_at: "2026-12-15T07:20:00Z", balance: 9_000_000, auto_top_up: null }],
+    shopee_reviews: [],
+    shopee_insight_runs: ["ads", "listings", "reviews", "buyers"].map((part, i) => ({
+      id: i + 1, part, run_date: TODAY, status: "ok", message: null,
+    })),
+    grow_alerts: [],
+    ...overrides,
+  }
+  const claim = ({ p_key, p_quiet_hours }: { p_key: string; p_quiet_hours: number | null }) => {
+    const existing = tables.grow_alerts.find((row) => row.key === p_key) as { sent_at: number } | undefined
+    if (!existing) return tables.grow_alerts.push({ key: p_key, sent_at: now.getTime() }) > 0
+    if (p_quiet_hours === null || existing.sent_at >= now.getTime() - p_quiet_hours * HOUR) return false
+    existing.sent_at = now.getTime()
+    return true
+  }
+  const emails: { to: string[]; subject: string; html: string }[] = []
+  const mail = { broken: false }
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    if (mail.broken) return new Response("down", { status: 500 })
+    emails.push(JSON.parse(String(init.body)))
+    return new Response("{}")
+  }) as typeof fetch
+  const supabase = {
+    ...fakeSupabase(tables, { rpc: { claim_grow_alert: claim } }),
+    auth: { admin: { listUsers: async () => ({ data: { users: [{ email: "owner@example.test" }] }, error: null }) } },
+  } as unknown as SupabaseClient
+  return {
+    deps: { supabase, now: () => now, fetchImpl },
+    emails,
+    mail,
+    tables,
+    later: (hours: number) => {
+      now = new Date(now.getTime() + hours * HOUR)
+    },
+  }
+}
+
+beforeEach(() => {
+  vi.stubEnv("RESEND_API_KEY", "resend_key")
+  vi.stubEnv("EMAIL_FROM", "Sheepie <dashboard@example.test>")
+})
+afterEach(() => vi.unstubAllEnvs())
+
+const lowBalance = { shopee_ad_balance: [{ read_at: "2026-12-15T07:20:00Z", balance: 320_000, auto_top_up: null }] }
+const campaign = (id: number, extra = {}) => ({
+  campaign_id: id, item_ids: [10], name: `Eye mask ${id}`, status: "ongoing", daily_budget: 150_000, ...extra,
+})
+const spentToday = (id: number, spend: number) => ({ campaign_id: id, date: TODAY, spend, clicks: 0, direct_orders: 0 })
+
+describe("sendPaceAlerts", () => {
+  it("sends nothing when the balance is fine", async () => {
+    const { deps, emails } = setup()
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: [] })
+    expect(emails).toEqual([])
+  })
+
+  it("emails once about a low balance, then again after a day", async () => {
+    const { deps, emails, later } = setup(lowBalance)
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: ["ad_balance"] })
+    expect(emails[0].subject).toBe("Sheepie: Shopee ad balance lasts about 3 days")
+    expect(emails[0].html).toContain("https://dashboard.sheepiesleep.com/grow?tab=ads")
+    later(23)
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: [] })
+    later(2)
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: ["ad_balance"] })
+  })
+
+  it("emails once a day per campaign that used its budget early", async () => {
+    const { deps, emails } = setup({
+      shopee_ad_campaigns: [campaign(1), campaign(2), campaign(3)],
+      shopee_ad_daily: [spentToday(1, 149_000), spentToday(2, 90_000), spentToday(3, 150_000)],
+    })
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: [`budget:1:${TODAY}`, `budget:3:${TODAY}`] })
+    // 14:20 in Jakarta, so the budget was gone by 15:00.
+    expect(emails.map((e) => e.subject)).toEqual([
+      "Sheepie: Eye mask 1 used its budget by 15:00",
+      "Sheepie: Eye mask 3 used its budget by 15:00",
+    ])
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: [] })
+  })
+
+  it("tries again next time when the email could not be sent", async () => {
+    const { deps, emails, mail, tables } = setup(lowBalance)
+    mail.broken = true
+    await expect(sendPaceAlerts(deps)).rejects.toThrow(/Resend failed/)
+    expect(tables.grow_alerts).toEqual([])
+    mail.broken = false
+    expect(await sendPaceAlerts(deps)).toEqual({ sent: ["ad_balance"] })
+    expect(emails).toHaveLength(1)
+  })
+})
+
+const review = (id: number, created_at: string, extra = {}) => ({
+  comment_id: id, item_id: 10, model_id: null, stars: 2, body: "Talinya longgar", created_at, ...extra,
+})
+
+describe("sendMorningDigest", () => {
+  const MORNING = "2026-12-15T01:00:00Z"
+
+  it("sends nothing when there is nothing to check", async () => {
+    const { deps, emails } = setup({}, MORNING)
+    expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
+    expect(emails).toEqual([])
+  })
+
+  it("reports new low reviews, not old ones or good ones", async () => {
+    const { deps, emails } = setup(
+      {
+        shopee_reviews: [
+          review(1, "2026-10-16T01:00:00Z", { body: "from long ago" }),
+          review(2, "2026-12-14T01:00:00Z"),
+          review(3, "2026-12-14T01:00:00Z", { stars: 5, body: "Bagus" }),
+        ],
+      },
+      MORNING
+    )
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+    expect(emails[0].subject).toBe("Sheepie this morning: 1 thing to check")
+    expect(emails[0].html).toContain("LumiCloud eye mask")
+    expect(emails[0].html).toContain("Talinya longgar")
+    expect(emails[0].html).not.toContain("from long ago")
+    expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
+  })
+
+  it("escapes what reviewers write", async () => {
+    const { deps, emails } = setup(
+      { shopee_reviews: [review(1, "2026-12-14T01:00:00Z", { body: "<script>alert(1)</script>" })] },
+      MORNING
+    )
+    await sendMorningDigest(deps)
+    expect(emails[0].html).toContain("&lt;script&gt;")
+    expect(emails[0].html).not.toContain("<script>")
+  })
+
+  it("puts everything in one email", async () => {
+    const days = Array.from({ length: 35 }, (_, i) => ({
+      campaign_id: 1, date: addDays(TODAY, -35 + i), spend: 1, clicks: 50, direct_orders: i < 28 ? 2 : 0,
+    }))
+    const { deps, emails } = setup(
+      {
+        shopee_ad_campaigns: [campaign(1)],
+        shopee_ad_daily: days,
+        shopee_reviews: [review(1, "2026-12-14T01:00:00Z")],
+        shopee_insight_runs: [
+          { id: 1, part: "ads", run_date: TODAY, status: "failed", message: "first try" },
+          { id: 2, part: "ads", run_date: TODAY, status: "ok", message: null },
+          { id: 3, part: "listings", run_date: TODAY, status: "ok", message: null },
+          { id: 4, part: "reviews", run_date: TODAY, status: "failed", message: "Shopee is down" },
+        ],
+      },
+      MORNING
+    )
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 4 })
+    expect(emails).toHaveLength(1)
+    const { subject, html } = emails[0]
+    expect(subject).toBe("Sheepie this morning: 4 things to check")
+    expect(html).toContain("4% to 0%")
+    expect(html).toContain("Shopee is down")
+    expect(html).toContain("did not run today")
+    expect(html).not.toContain("first try")
+    expect(html).toContain("https://dashboard.sheepiesleep.com/grow?tab=listings")
+  })
+
+  it("expects the weekly keywords only on a Monday", async () => {
+    const monday = "2026-12-14"
+    const runs = ["ads", "listings", "reviews", "buyers"].map((part, i) => ({
+      id: i + 1, part, run_date: monday, status: "ok", message: null,
+    }))
+    const { deps, emails } = setup({ shopee_insight_runs: runs }, "2026-12-14T01:00:00Z")
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+    expect(emails[0].html).toContain("Keywords")
+  })
+
+  it("keeps every item for next time when the email could not be sent", async () => {
+    const { deps, mail, tables } = setup({ shopee_reviews: [review(1, "2026-12-14T01:00:00Z"), review(2, "2026-12-14T02:00:00Z")] }, MORNING)
+    mail.broken = true
+    await expect(sendMorningDigest(deps)).rejects.toThrow(/Resend failed/)
+    expect(tables.grow_alerts).toEqual([])
+    mail.broken = false
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 2 })
+  })
+
+  it("loses nothing when the database fails halfway", async () => {
+    const { deps, tables } = setup({ shopee_reviews: [review(1, "2026-12-14T01:00:00Z"), review(2, "2026-12-14T02:00:00Z")] }, MORNING)
+    const rpc = deps.supabase.rpc.bind(deps.supabase)
+    let calls = 0
+    deps.supabase.rpc = ((...args: Parameters<typeof rpc>) =>
+      ++calls === 2 ? Promise.resolve({ data: null, error: { message: "connection lost" } }) : rpc(...args)) as typeof rpc
+    await expect(sendMorningDigest(deps)).rejects.toThrow("connection lost")
+    expect(tables.grow_alerts).toEqual([])
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 2 })
+  })
+})

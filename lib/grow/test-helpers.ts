@@ -9,6 +9,7 @@ class FakeQuery implements PromiseLike<Result> {
   private sorts: { column: string; ascending: boolean }[] = []
   private window: [number, number] = [0, MAX_ROWS - 1]
   private one = false
+  private removing = false
 
   constructor(
     private readonly table: string,
@@ -17,6 +18,10 @@ class FakeQuery implements PromiseLike<Result> {
   ) {}
 
   select() {
+    return this
+  }
+  delete() {
+    this.removing = true
     return this
   }
   eq(column: string, value: unknown) {
@@ -76,6 +81,11 @@ class FakeQuery implements PromiseLike<Result> {
   private run(): Result {
     if (this.failure) return { data: null, error: { message: this.failure } }
     if (!this.rows) return { data: null, error: { message: `unknown table ${this.table}` } }
+    if (this.removing) {
+      const kept = this.rows.filter((row) => !this.filters.every((filter) => filter(row)))
+      this.rows.splice(0, this.rows.length, ...kept)
+      return { data: null, error: null }
+    }
     const found = this.rows
       .filter((row) => this.filters.every((filter) => filter(row)))
       .sort((a, b) => {
@@ -97,7 +107,10 @@ export function fakeSupabase(
 ) {
   return {
     from: (table: string) => new FakeQuery(table, tables[table], failing[table]),
-    rpc: async (name: string) =>
-      name in rpc ? { data: rpc[name], error: null } : { data: null, error: { message: `unknown function ${name}` } },
+    rpc: async (name: string, args?: Record<string, unknown>) => {
+      if (!(name in rpc)) return { data: null, error: { message: `unknown function ${name}` } }
+      const answer = rpc[name]
+      return { data: typeof answer === "function" ? answer(args) : answer, error: null }
+    },
   }
 }

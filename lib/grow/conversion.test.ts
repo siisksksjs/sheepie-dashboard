@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { checkAdConversion, viewConversion } from "./conversion"
+import { adDaysByListing, checkAdConversion, viewConversion } from "./conversion"
 import { addDays } from "./dates"
 
 const LAST = "2026-12-14"
@@ -51,5 +51,21 @@ describe("viewConversion", () => {
 
   it("has no rate without views", () => {
     expect(viewConversion(0, 0, 30)).toEqual({ status: "ready", rate: null })
+  })
+})
+
+describe("adDaysByListing", () => {
+  const day = (campaignId: number, date: string, clicks: number) => ({ campaignId, date, clicks, directOrders: 1 })
+
+  it("adds up a listing's campaigns and leaves out campaigns for several listings", () => {
+    const campaigns = [
+      { campaignId: 1, itemIds: [10] },
+      { campaignId: 2, itemIds: [10] },
+      { campaignId: 3, itemIds: [10, 20] },
+    ]
+    const result = adDaysByListing(campaigns, [day(1, LAST, 5), day(2, LAST, 7), day(3, LAST, 100), day(9, LAST, 100)])
+    expect([...result]).toEqual([
+      [10, [{ date: LAST, clicks: 5, directOrders: 1 }, { date: LAST, clicks: 7, directOrders: 1 }]],
+    ])
   })
 })

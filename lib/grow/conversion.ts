@@ -15,9 +15,26 @@ export type ConversionCheck = {
   dropped: boolean
 }
 
+type AdClicks = { date: string; clicks: number; directOrders: number }
+
+/** Ad days per listing. A campaign for several listings says nothing about one of them. */
+export function adDaysByListing(
+  campaigns: { campaignId: number; itemIds: number[] }[],
+  days: (AdClicks & { campaignId: number })[]
+): Map<number, AdClicks[]> {
+  const listing = new Map(campaigns.filter((c) => c.itemIds.length === 1).map((c) => [c.campaignId, c.itemIds[0]]))
+  const result = new Map<number, AdClicks[]>()
+  for (const { campaignId, date, clicks, directOrders } of days) {
+    const itemId = listing.get(campaignId)
+    if (itemId === undefined) continue
+    result.set(itemId, [...(result.get(itemId) ?? []), { date, clicks, directOrders }])
+  }
+  return result
+}
+
 /** Ad clicks that became an order: the 7 days ending on `lastDay` against the 28 days before them. */
 export function checkAdConversion(
-  days: { date: string; clicks: number; directOrders: number }[],
+  days: AdClicks[],
   lastDay: string
 ): ConversionCheck {
   const recentStart = addDays(lastDay, 1 - RECENT_DAYS)

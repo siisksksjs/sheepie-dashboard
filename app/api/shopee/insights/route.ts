@@ -1,8 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server"
 
+import { sendMorningDigest, sendPaceAlerts } from "@/lib/grow/alerts"
+import { sendSafely } from "@/lib/shopee/alerts"
 import { createInsightJobDeps } from "@/lib/shopee/insights/deps"
 import { runInsightJob, type InsightJob } from "@/lib/shopee/insights/run"
 import { secretsMatch } from "@/lib/shopee/secret-compare"
+import { createServiceClient } from "@/lib/supabase/service"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -10,9 +13,9 @@ export const dynamic = "force-dynamic"
 export const maxDuration = 300
 
 const NO_STORE = { "cache-control": "no-store" }
-const JOBS: readonly string[] = ["ads_hourly", "daily", "weekly"] satisfies InsightJob[]
+const JOBS: readonly string[] = ["ads_hourly", "daily", "weekly", "digest"] satisfies (InsightJob | "digest")[]
 
-/** Read-only Shopee collection, called by pg_cron. Never refreshes tokens. */
+/** Read-only Shopee collection and its emails, called by pg_cron. Never refreshes tokens. */
 export async function POST(request: NextRequest) {
   const secret = process.env.SHOPEE_SYNC_SECRET
   if (!secret) {
@@ -30,7 +33,15 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    return NextResponse.json(await runInsightJob(job as InsightJob, createInsightJobDeps()), { headers: NO_STORE })
+    const alertDeps = { supabase: createServiceClient(), now: () => new Date() }
+    if (job === "digest") {
+      return NextResponse.json({ job, ...(await sendMorningDigest(alertDeps)) }, { headers: NO_STORE })
+    }
+    const result = await runInsightJob(job as InsightJob, createInsightJobDeps())
+    if (job === "ads_hourly" && result.parts.every((part) => part.status === "ok")) {
+      await sendSafely("Shopee pace alert failed", () => sendPaceAlerts(alertDeps))
+    }
+    return NextResponse.json(result, { headers: NO_STORE })
   } catch (error) {
     console.error(`Shopee insights ${job} failed: ${error instanceof Error ? error.message : "Unknown error"}`)
     return NextResponse.json({ error: "job_failed" }, { status: 500, headers: NO_STORE })

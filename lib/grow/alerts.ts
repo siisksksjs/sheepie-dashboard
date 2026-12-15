@@ -1,0 +1,242 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
+
+import { escapeHtml, sendDashboardEmail } from "@/lib/shopee/alerts"
+import { adDaysByListing, checkAdConversion } from "./conversion"
+import { addDays, jakartaDate, jakartaHour } from "./dates"
+import { formatPercent } from "./format"
+import { loadCampaignAdDays, loadCampaigns, loadListingRows, loadProducts, loadShopAdDays, must } from "./load"
+import { balanceIsLow, balanceRunway, budgetUsedEarly } from "./pace"
+import { rowLabel } from "./products"
+import { formatCurrency } from "@/lib/utils"
+
+const GROW_URL = "https://dashboard.sheepiesleep.com/grow"
+const LOW_STARS = 3
+/** The first read brings in every old review; only these recent ones are news. */
+const REVIEW_NEWS_DAYS = 3
+const CONVERSION_QUIET_HOURS = 14 * 24
+const BALANCE_QUIET_HOURS = 24
+const DAILY_PARTS = ["ads", "listings", "reviews", "buyers"]
+const PART_LABELS: Record<string, string> = {
+  ads: "Ads",
+  listings: "Listings",
+  reviews: "Reviews",
+  buyers: "Buyers",
+  keywords: "Keywords",
+}
+
+export type AlertDeps = { supabase: SupabaseClient; now: () => Date; fetchImpl?: typeof fetch }
+
+/** `quietHours` null means the alert is only ever sent once. */
+type Claim = { key: string; quietHours: number | null }
+type Email = { subject: string; html: string }
+type DigestItem = Claim & { section: "reviews" | "conversion" | "reads"; html: string }
+
+function link(tab: string): string {
+  const url = `${GROW_URL}?tab=${tab}`
+  return `<p><a href="${url}">${url}</a></p>`
+}
+
+async function claim(supabase: SupabaseClient, { key, quietHours }: Claim): Promise<boolean> {
+  const { data, error } = await supabase.rpc("claim_grow_alert", { p_key: key, p_quiet_hours: quietHours })
+  if (error) throw new Error(`Claiming alert failed: ${error.message}`)
+  return data === true
+}
+
+/** Runs `send` and gives the claims back if it fails, so the next run tries again. */
+async function releasingOnFailure(supabase: SupabaseClient, keys: () => string[], send: () => Promise<void>): Promise<void> {
+  try {
+    await send()
+  } catch (sendError) {
+    const { error } = await supabase.from("grow_alerts").delete().in("key", keys())
+    if (error) console.error(`Grow alert claims could not be released: ${error.message}`)
+    throw sendError
+  }
+}
+
+/** Emails straight away when the ad balance is low or a campaign used its budget early. */
+export async function sendPaceAlerts(deps: AlertDeps): Promise<{ sent: string[] }> {
+  const { supabase, now } = deps
+  const today = jakartaDate(now())
+  const hour = jakartaHour(now())
+  const [balanceResult, shopDays, campaigns, campaignDays] = await Promise.all([
+    supabase.from("shopee_ad_balance").select("balance").order("read_at", { ascending: false }).limit(1).maybeSingle(),
+    loadShopAdDays(supabase, addDays(today, -7), addDays(today, -1)),
+    loadCampaigns(supabase),
+    loadCampaignAdDays(supabase, today, today),
+  ])
+  if (balanceResult.error) throw new Error(balanceResult.error.message)
+
+  const due: (Claim & Email)[] = []
+  const balanceRow = balanceResult.data as { balance: number } | null
+  if (balanceRow) {
+    const balance = Number(balanceRow.balance)
+    const { averagePerDay, daysLeft } = balanceRunway(balance, shopDays.map((day) => Number(day.spend)))
+    if (daysLeft !== null && balanceIsLow(daysLeft)) {
+      const days = Math.floor(daysLeft)
+      due.push({
+        key: "ad_balance",
+        quietHours: BALANCE_QUIET_HOURS,
+        subject:
+          days < 1
+            ? "Sheepie: Shopee ad balance lasts less than a day"
+            : `Sheepie: Shopee ad balance lasts about ${days} ${days === 1 ? "day" : "days"}`,
+        html:
+          `<p>The Shopee ad balance is ${formatCurrency(balance)}. Ads cost ${formatCurrency(averagePerDay)} a day ` +
+          `over the last 7 days. They stop when the balance reaches zero, so top it up in Shopee.</p>${link("ads")}`,
+      })
+    }
+  }
+
+  const spendToday = new Map(campaignDays.map((row) => [Number(row.campaign_id), Number(row.spend)]))
+  for (const campaign of campaigns) {
+    const id = Number(campaign.campaign_id)
+    const spend = spendToday.get(id) ?? 0
+    const budget = Number(campaign.daily_budget)
+    if (!budgetUsedEarly({ status: campaign.status, dailyBudget: budget, spendToday: spend }, hour)) continue
+    due.push({
+      key: `budget:${id}:${today}`,
+      quietHours: null,
+      subject: `Sheepie: ${campaign.name} used its budget by ${String(hour + 1).padStart(2, "0")}:00`,
+      html:
+        `<p>${escapeHtml(campaign.name)} has spent ${formatCurrency(spend)} of its ${formatCurrency(budget)} ` +
+        `daily budget, so it misses the evening. Raise the budget in Shopee if these ads are profitable.</p>${link("ads")}`,
+    })
+  }
+
+  const sent: string[] = []
+  const errors: unknown[] = []
+  for (const { key, quietHours, subject, html } of due) {
+    if (!(await claim(supabase, { key, quietHours }))) continue
+    try {
+      await releasingOnFailure(supabase, () => [key], () => sendDashboardEmail({ subject, html }, deps))
+      sent.push(key)
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length > 0) throw errors[0]
+  return { sent }
+}
+
+async function findLowReviews(
+  supabase: SupabaseClient,
+  now: Date,
+  productName: (itemId: number) => string
+): Promise<DigestItem[]> {
+  const rows = must(
+    await supabase
+      .from("shopee_reviews")
+      .select("comment_id, item_id, stars, body")
+      .lte("stars", LOW_STARS)
+      .gte("created_at", new Date(now.getTime() - REVIEW_NEWS_DAYS * 86_400_000).toISOString())
+      .order("created_at", { ascending: false })
+  ) as { comment_id: number; item_id: number; stars: number; body: string | null }[]
+  return rows.map((row) => ({
+    section: "reviews",
+    key: `review:${row.comment_id}`,
+    quietHours: null,
+    html:
+      `${escapeHtml(productName(Number(row.item_id)))}, ${row.stars} ${row.stars === 1 ? "star" : "stars"}: ` +
+      (row.body ? escapeHtml(row.body) : "no text"),
+  }))
+}
+
+async function findConversionDrops(
+  supabase: SupabaseClient,
+  today: string,
+  productName: (itemId: number) => string
+): Promise<DigestItem[]> {
+  const yesterday = addDays(today, -1)
+  const [campaigns, days] = await Promise.all([
+    loadCampaigns(supabase),
+    loadCampaignAdDays(supabase, addDays(today, -35), yesterday),
+  ])
+  const byListing = adDaysByListing(
+    campaigns.map((row) => ({ campaignId: Number(row.campaign_id), itemIds: row.item_ids.map(Number) })),
+    days.map((row) => ({
+      campaignId: Number(row.campaign_id),
+      date: row.date,
+      clicks: Number(row.clicks),
+      directOrders: Number(row.direct_orders),
+    }))
+  )
+  return [...byListing].flatMap(([itemId, listingDays]): DigestItem[] => {
+    const { recent, before, dropped } = checkAdConversion(listingDays, yesterday)
+    if (!dropped) return []
+    return [
+      {
+        section: "conversion",
+        key: `conversion:${itemId}`,
+        quietHours: CONVERSION_QUIET_HOURS,
+        html:
+          `${escapeHtml(productName(itemId))}: ad clicks that became an order went from ` +
+          `${formatPercent(before)} to ${formatPercent(recent)} in the last 7 days. Check its price, photos and stock.`,
+      },
+    ]
+  })
+}
+
+async function findFailedReads(supabase: SupabaseClient, today: string): Promise<DigestItem[]> {
+  const runs = must(
+    await supabase
+      .from("shopee_insight_runs")
+      .select("id, part, status, message")
+      .eq("run_date", today)
+      .order("id", { ascending: false })
+  ) as { id: number; part: string; status: string; message: string | null }[]
+  const isMonday = new Date(`${today}T00:00:00Z`).getUTCDay() === 1
+  return (isMonday ? [...DAILY_PARTS, "keywords"] : DAILY_PARTS)
+    .filter((part) => !runs.some((run) => run.part === part && run.status === "ok"))
+    .map((part) => {
+      const last = runs.find((run) => run.part === part)
+      const reason = last ? (last.message ?? "it was cut off before it finished") : "it did not run today"
+      return {
+        section: "reads",
+        key: `failed:${part}:${today}`,
+        quietHours: null,
+        html: `${PART_LABELS[part] ?? part}: ${escapeHtml(reason)}`,
+      }
+    })
+}
+
+const SECTIONS: { key: DigestItem["section"]; title: string; tab: string }[] = [
+  { key: "reviews", title: "New reviews of 3 stars or fewer", tab: "listings" },
+  { key: "conversion", title: "Fewer ad clicks are becoming orders", tab: "listings" },
+  { key: "reads", title: "Shopee data that could not be read today", tab: "profit" },
+]
+
+/** One morning email with everything new that needs a look. Sends nothing when there is nothing. */
+export async function sendMorningDigest(deps: AlertDeps): Promise<{ sent: boolean; items: number }> {
+  const { supabase } = deps
+  const now = deps.now()
+  const today = jakartaDate(now)
+  const { bundleSkus } = await loadProducts(supabase)
+  const listingRow = await loadListingRows(supabase, bundleSkus)
+  const productName = (itemId: number) => {
+    const row = listingRow.get(itemId)
+    return row ? rowLabel(row) : `Listing ${itemId}`
+  }
+
+  const found = (
+    await Promise.all([
+      findLowReviews(supabase, now, productName),
+      findConversionDrops(supabase, today, productName),
+      findFailedReads(supabase, today),
+    ])
+  ).flat()
+  const items: DigestItem[] = []
+  await releasingOnFailure(supabase, () => items.map((item) => item.key), async () => {
+    for (const item of found) {
+      if (!(await claim(supabase, item))) continue
+      items.push(item)
+    }
+    if (items.length === 0) return
+    const html = SECTIONS.map(({ key, title, tab }) => {
+      const lines = items.filter((item) => item.section === key).map((item) => `<li>${item.html}</li>`)
+      return lines.length > 0 ? `<h3>${title}</h3><ul>${lines.join("")}</ul>${link(tab)}` : ""
+    }).join("")
+    const subject = `Sheepie this morning: ${items.length} ${items.length === 1 ? "thing" : "things"} to check`
+    await sendDashboardEmail({ subject, html }, deps)
+  })
+  return { sent: items.length > 0, items: items.length }
+}

@@ -1,7 +1,18 @@
 import { NextRequest } from "next/server"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const mocks = vi.hoisted(() => ({ createInsightJobDeps: vi.fn(), runInsightJob: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  createInsightJobDeps: vi.fn(),
+  runInsightJob: vi.fn(),
+  createServiceClient: vi.fn(),
+  sendPaceAlerts: vi.fn(),
+  sendMorningDigest: vi.fn(),
+}))
+vi.mock("@/lib/supabase/service", () => ({ createServiceClient: mocks.createServiceClient }))
+vi.mock("@/lib/grow/alerts", () => ({
+  sendPaceAlerts: mocks.sendPaceAlerts,
+  sendMorningDigest: mocks.sendMorningDigest,
+}))
 vi.mock("@/lib/shopee/insights/deps", () => ({ createInsightJobDeps: mocks.createInsightJobDeps }))
 vi.mock("@/lib/shopee/insights/run", () => ({ runInsightJob: mocks.runInsightJob }))
 
@@ -23,6 +34,7 @@ beforeEach(() => {
   vi.stubEnv("SHOPEE_SYNC_SECRET", SECRET)
   vi.spyOn(console, "error").mockImplementation(() => {})
   mocks.createInsightJobDeps.mockReturnValue({ tag: "deps" })
+  mocks.createServiceClient.mockReturnValue({ tag: "supabase" })
 })
 
 afterEach(() => {
@@ -64,6 +76,33 @@ describe("POST /api/shopee/insights", () => {
     const response = await post('{"job":"weekly"}')
     expect(response.status).toBe(500)
     expect(await response.text()).not.toContain(SECRET)
+  })
+
+  const hourly = (status: string) => ({ job: "ads_hourly", parts: [{ part: "ads_hourly", status }] })
+
+  it("checks the pace after a good hourly read, and an email problem does not fail it", async () => {
+    mocks.runInsightJob.mockResolvedValue(hourly("ok"))
+    mocks.sendPaceAlerts.mockRejectedValue(new Error("Resend failed"))
+    const response = await post('{"job":"ads_hourly"}')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(hourly("ok"))
+    expect(mocks.sendPaceAlerts).toHaveBeenCalledWith(expect.objectContaining({ supabase: { tag: "supabase" } }))
+  })
+
+  it.each([["ads_hourly", hourly("failed")], ["ads_hourly", hourly("skipped")], ["daily", { job: "daily", parts: [{ part: "ads", status: "ok" }] }]])(
+    "sends no pace alert after %s %j",
+    async (job, result) => {
+      mocks.runInsightJob.mockResolvedValue(result)
+      await post(JSON.stringify({ job }))
+      expect(mocks.sendPaceAlerts).not.toHaveBeenCalled()
+    }
+  )
+
+  it("sends the digest without reading Shopee", async () => {
+    mocks.sendMorningDigest.mockResolvedValue({ sent: true, items: 2 })
+    const response = await post('{"job":"digest"}')
+    expect(await response.json()).toEqual({ job: "digest", sent: true, items: 2 })
+    expect(mocks.createInsightJobDeps).not.toHaveBeenCalled()
   })
 
   it("may run for 5 minutes", () => {
