@@ -399,3 +399,74 @@ export type ChangelogItem = {
 export type ChangelogEntryWithItems = ChangelogEntry & {
   changelog_items: ChangelogItem[]
 }
+
+/** Shopee Grow insights tables (20261215000100_add_shopee_insights.sql). Dates are Jakarta `YYYY-MM-DD`. */
+type AdMetricColumns = {
+  spend: number
+  impressions: number
+  clicks: number
+  direct_orders: number
+  direct_gmv: number
+  broad_orders: number
+  broad_gmv: number
+  updated_at: string
+}
+
+export type ShopeeAdCampaignRow = {
+  campaign_id: number
+  item_ids: number[]
+  name: string
+  status: string
+  ad_type: string
+  bidding_method: string
+  daily_budget: number
+  last_seen_at: string
+}
+export type ShopeeAdDailyRow = AdMetricColumns & { campaign_id: number; date: string }
+export type ShopeeAdShopDailyRow = AdMetricColumns & { date: string }
+export type ShopeeAdBalanceRow = { read_at: string; balance: number; auto_top_up: boolean | null }
+export type ShopeeListingDailyRow = {
+  item_id: number
+  date: string
+  item_name: string
+  status: string
+  views: number
+  likes: number
+  sold: number
+  rating: number
+  review_count: number
+}
+export type ShopeeReviewRow = {
+  comment_id: number
+  item_id: number
+  model_id: number | null
+  stars: number
+  body: string | null
+  created_at: string
+}
+export type ShopeeKeywordRow = {
+  item_id: number
+  keyword: string
+  week: string
+  search_volume: number
+  suggested_bid: number
+  quality_score: number
+}
+export type GrowEventRow = {
+  id: string
+  name: string
+  start_date: string
+  end_date: string
+  kind: "double_date" | "payday" | "other"
+}
+export type ShopeeInsightRunRow = {
+  id: number
+  job: string
+  part: string
+  run_date: string
+  status: "running" | "ok" | "failed" | "skipped"
+  message: string | null
+  cursor: unknown
+  started_at: string
+  finished_at: string | null
+}
