@@ -62,7 +62,7 @@ type CompletedLeadTimeSample = CompletedShipmentSample & {
   leadDays: number
 }
 
-const DEFAULT_ROUTE_SETTINGS: Record<
+export const DEFAULT_ROUTE_SETTINGS: Record<
   ShippingMode,
   Pick<RestockGuidanceRouteConfig, "fallbackLeadMin" | "fallbackLeadMax" | "bufferDays">
 > = {
@@ -110,10 +110,8 @@ export function filterCompletedShipmentSamples<
   )
 }
 
-export function averageLatestLeadTimes(
-  input: AverageLatestLeadTimesInput,
-): number | null {
-  const completed = filterCompletedShipmentSamples(input.samples)
+function latestLeadTimes(input: AverageLatestLeadTimesInput): number[] {
+  return filterCompletedShipmentSamples(input.samples)
     .filter((sample) => {
       return (
         sample.sku === input.sku && sample.shipping_mode === input.shippingMode
@@ -134,16 +132,28 @@ export function averageLatestLeadTimes(
     })
     .filter((sample): sample is CompletedLeadTimeSample => sample !== null)
     .slice(0, 3)
+    .map((sample) => sample.leadDays)
+}
 
-  if (completed.length === 0) {
+export function averageLatestLeadTimes(
+  input: AverageLatestLeadTimesInput,
+): number | null {
+  const leadTimes = latestLeadTimes(input)
+
+  if (leadTimes.length === 0) {
     return null
   }
 
-  const totalLeadDays = completed.reduce((sum, sample) => {
-    return sum + sample.leadDays
-  }, 0)
+  return Math.round(leadTimes.reduce((sum, days) => sum + days, 0) / leadTimes.length)
+}
 
-  return Math.round(totalLeadDays / completed.length)
+/** The longest of the shipments that `averageLatestLeadTimes` averages. */
+export function slowestLatestLeadTime(
+  input: AverageLatestLeadTimesInput,
+): number | null {
+  const leadTimes = latestLeadTimes(input)
+
+  return leadTimes.length === 0 ? null : Math.max(...leadTimes)
 }
 
 export function buildGuidanceRouteConfigs(

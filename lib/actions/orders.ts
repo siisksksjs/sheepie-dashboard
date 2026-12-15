@@ -17,6 +17,7 @@ import {
   buildGuidanceRouteConfigs,
   buildLeadBufferLabel,
   buildReorderWindow,
+  slowestLatestLeadTime,
 } from "@/lib/restock/guidance"
 import { calculateInStockDays } from "@/lib/restock/in-stock-days"
 import { isSettledOrderStatus } from "@/lib/orders/settled-status"
@@ -1357,6 +1358,11 @@ export async function getReorderRecommendations() {
       shippingMode: config.mode,
       samples: allShipmentSamples,
     })
+    const slowestLeadDays = slowestLatestLeadTime({
+      sku: config.sku,
+      shippingMode: config.mode,
+      samples: allShipmentSamples,
+    })
     const reorderWindow = buildReorderWindow({
       avgDaily,
       learnedLeadDays,
@@ -1384,6 +1390,7 @@ export async function getReorderRecommendations() {
       leadMax: config.fallbackLeadMax,
       buffer: config.bufferDays,
       learnedLeadDays,
+      slowestLeadDays,
       isFallback: reorderWindow.isFallback,
       leadTimeLabel,
       reorderMin: reorderWindow.reorderMin,

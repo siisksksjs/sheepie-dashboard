@@ -7,6 +7,7 @@ import {
   buildLeadBufferLabel,
   buildReorderWindow,
   filterCompletedShipmentSamples,
+  slowestLatestLeadTime,
 } from "./guidance"
 import { resolveRestockItemCosts } from "./item-costs"
 import type { ShippingMode as ConfigShippingMode } from "./config"
@@ -15,6 +16,23 @@ import type {
   RestockStatus,
   ShippingMode,
 } from "@/lib/types/database.types"
+
+describe("slowestLatestLeadTime", () => {
+  const arrival = (sku: string, shipping_mode: "air" | "sea", order_date: string, arrival_date: string) => ({ sku, shipping_mode, order_date, arrival_date })
+
+  it("gives the longest of the same latest shipments the average uses", () => {
+    const samples = [
+      arrival("Cervi-001", "sea", "2025-12-01", "2026-04-01"),
+      arrival("Cervi-001", "sea", "2026-03-01", "2026-05-22"),
+      arrival("Cervi-001", "sea", "2026-04-01", "2026-06-18"),
+      arrival("Cervi-001", "sea", "2026-08-01", "2026-09-11"),
+      arrival("Cervi-001", "air", "2026-01-01", "2026-09-30"),
+      arrival("Lumi-001", "sea", "2026-01-01", "2026-09-30"),
+    ]
+    expect(slowestLatestLeadTime({ sku: "Cervi-001", shippingMode: "sea", samples })).toBe(82)
+    expect(slowestLatestLeadTime({ sku: "Calmi-001", shippingMode: "sea", samples })).toBeNull()
+  })
+})
 
 describe("averageLatestLeadTimes", () => {
   it("uses the latest 3 completed shipments for the requested sku and mode", () => {

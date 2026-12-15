@@ -18,6 +18,8 @@ import { PageHeader, Stat } from "@/components/ui/page"
 import { ListingThumb } from "@/components/listing-thumb"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { formatCurrency, formatDate, getJakartaToday } from "@/lib/utils"
+import type { ForecastItem } from "@/lib/grow/forecast-query"
+import { ForecastCard } from "./forecast-card"
 import type {
   Product,
   ShippingMode,
@@ -29,6 +31,8 @@ type Props = {
   restocks: RestockRow[]
   products: Product[]
   images: Record<string, string>
+  forecast: ForecastItem[] | null
+  today: string
   focusSku?: string
   initialQuantity?: number
   createInitially?: boolean
@@ -406,7 +410,7 @@ function InTransitCard({
   )
 }
 
-export function RestockClient({ restocks, products, images, focusSku, initialQuantity = 1, createInitially = false }: Props) {
+export function RestockClient({ restocks, products, images, forecast, today, focusSku, initialQuantity = 1, createInitially = false }: Props) {
   const router = useRouter()
   const [isCreating, startCreateTransition] = useTransition()
   const [isArriving, startArrivalTransition] = useTransition()
@@ -515,6 +519,7 @@ export function RestockClient({ restocks, products, images, focusSku, initialQua
     <div className="space-y-5">
       <PageHeader title="Restock" description="From supplier order to warehouse shelf. Keep your incoming stock in view." actions={<Button onClick={() => setCreateOpen(true)}><Plus className="mr-2 size-4" /> New supplier order</Button>} />
       {focusedProduct && <div className="glass-inset flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 text-sm"><span>Showing batches containing <strong>{focusedProduct.name}</strong></span><Link href="/restock" className="text-xs font-bold">Show all products</Link></div>}
+      <ForecastCard items={forecast} today={today} />
       <section className="workspace-summary grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Restock summary">
         <Stat label="Batches on the way" value={inTransitRestocks.length} note="Awaiting warehouse arrival" />
         <Stat label="Units in transit" value={inTransitRestocks.reduce((sum, r) => sum + r.items.reduce((n, i) => n + i.quantity, 0), 0).toLocaleString()} note="Stock is added when received" />
