@@ -1,0 +1,101 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
+import { describe, expect, it } from "vitest"
+
+import { loadOffers } from "./offers-query"
+import { fakeSupabase } from "./test-helpers"
+
+const NOW = new Date("2026-12-16T01:00:00Z")
+const READ_AT = "2026-12-15T22:31:00Z"
+
+const price = (item_id: number, model_id: number, current_price: number, stock = 5) => ({
+  item_id, model_id, original_price: current_price, current_price, stock, read_at: READ_AT,
+})
+
+function load(overrides: Record<string, Record<string, unknown>[]> = {}, failing: Record<string, string> = {}) {
+  const tables = {
+    products: [
+      { sku: "Lumi-001", name: "LumiCloud Eyemask Blue", is_bundle: false, cost_per_unit: 64_308 },
+      { sku: "Cervi-002", name: "CerviCloud Case", is_bundle: false, cost_per_unit: null },
+      { sku: "Kit", name: "Silence & Darkness Kit", is_bundle: true, cost_per_unit: 81_399 },
+    ],
+    shopee_listing_map: [
+      { item_id: 10, model_id: 1, sku: "Lumi-001", pack_size: "single" },
+      { item_id: 10, model_id: 2, sku: "Lumi-001", pack_size: "bundle_2" },
+      { item_id: 10, model_id: 3, sku: "Kit", pack_size: "single" },
+      { item_id: 20, model_id: 0, sku: "Kit", pack_size: "single" },
+      { item_id: 30, model_id: 0, sku: "Cervi-002", pack_size: "single" },
+    ],
+    shopee_model_prices: [price(10, 1, 218_000), price(10, 2, 426_000), price(10, 3, 306_000), price(20, 0, 299_000), price(30, 0, 250_000), price(99, 9, 1)],
+    bundle_compositions: [],
+    shopee_discounts: [],
+    shopee_ad_campaigns: [
+      { campaign_id: 1, item_ids: [10], status: "ongoing" },
+      { campaign_id: 2, item_ids: [10], status: "paused" },
+    ],
+    shopee_ad_daily: [
+      { campaign_id: 1, date: "2026-12-15", spend: 300_000, direct_orders: 7 },
+      { campaign_id: 2, date: "2026-11-18", spend: 153_370, direct_orders: 3 },
+      // Today and older days do not count.
+      { campaign_id: 1, date: "2026-12-16", spend: 900_000, direct_orders: 0 },
+      { campaign_id: 1, date: "2026-11-17", spend: 900_000, direct_orders: 0 },
+    ],
+    stock_on_hand: [{ sku: "Lumi-001", current_stock: 60 }],
+    ...overrides,
+  }
+  return loadOffers(fakeSupabase(tables, { failing }) as unknown as SupabaseClient, NOW)
+}
+
+describe("loadOffers", () => {
+  it("gives every mapped option its safe prices, with ads shared over the orders they brought", async () => {
+    const { prices, warnings, unlinked, readAt } = await load()
+    expect(unlinked).toBe(1)
+    expect(readAt).toBe(READ_AT)
+    expect(warnings).toEqual([])
+    expect(prices).toEqual([
+      { key: "Cervi-002:1", label: "CerviCloud Case", price: 250_000, safe: { withAds: null, asExtra: null } },
+      // (64,308 + 45,337) / 0.72 and 64,308 / 0.72
+      { key: "Lumi-001:1", label: "LumiCloud Eyemask Blue", price: 218_000, safe: { withAds: 153_000, asExtra: 90_000 } },
+      // One order pays for one ad, however many are in the pack.
+      { key: "Lumi-001:2", label: "LumiCloud Eyemask Blue, pack of 2", price: 426_000, safe: { withAds: 242_000, asExtra: 179_000 } },
+      // Sold in two listings: the lowest price counts, with the ads of the listing that has them.
+      { key: "Kit:1", label: "Silence & Darkness Kit", price: 299_000, safe: { withAds: 177_000, asExtra: 114_000 } },
+    ])
+  })
+
+  it("has nothing to show before the first reading", async () => {
+    expect(await load({ shopee_model_prices: [] })).toEqual({ prices: [], warnings: [], unlinked: 0, readAt: null })
+  })
+
+  it("takes a kit's cost from its parts, since the saved cost can be old", async () => {
+    const parts = (quantity: number) => [
+      { bundle_sku: "Kit", component_sku: "Lumi-001", quantity },
+      { bundle_sku: "Kit", component_sku: "Lumi-001", quantity: 1 },
+    ]
+    const kit = async (bundle_compositions: Record<string, unknown>[]) =>
+      (await load({ bundle_compositions })).prices.find(({ key }) => key === "Kit:1")?.safe.asExtra
+    // 3 x 64,308 / 0.72
+    expect(await kit(parts(2))).toBe(268_000)
+    // A part without a cost: the saved cost is the best there is.
+    expect(await kit([...parts(2), { bundle_sku: "Kit", component_sku: "Cervi-002", quantity: 1 }])).toBe(114_000)
+  })
+
+  it("leaves out options Shopee has no stock of", async () => {
+    const { prices, unlinked } = await load({ shopee_model_prices: [price(10, 1, 218_000), price(10, 2, 426_000, 0), price(99, 9, 1, 0)] })
+    expect(prices.map(({ key }) => key)).toEqual(["Lumi-001:1"])
+    expect(unlinked).toBe(0)
+  })
+
+  it("passes stock and discounts to the checks", async () => {
+    const { warnings } = await load({
+      stock_on_hand: [{ sku: "Lumi-001", current_stock: 0 }],
+      shopee_discounts: [
+        { discount_id: 5, name: "promo", start_at: READ_AT, end_at: "2026-12-17T05:00:00Z", prices: [{ itemId: 10, modelId: 1, price: 218_000 }], read_at: READ_AT },
+      ],
+    })
+    expect(warnings.map((warning) => warning.kind)).toEqual(["sold_out", "discount_ending"])
+  })
+
+  it("fails loudly when a table cannot be read", async () => {
+    await expect(load({}, { stock_on_hand: "down" })).rejects.toThrow("down")
+  })
+})

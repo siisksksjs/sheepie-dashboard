@@ -10,7 +10,7 @@ const HOUR = 3_600_000
 
 /** A good morning: every daily part, and the hourly read at 07:20. */
 const okRuns = (date: string) =>
-  ["ads", "listings", "reviews", "buyers", "ads_hourly"].map((part, i) => ({
+  ["ads", "listings", "reviews", "buyers", "offers", "ads_hourly"].map((part, i) => ({
     id: i + 1, part, run_date: date, status: "ok", message: null, started_at: `${date}T00:20:00Z`,
   }))
 
@@ -24,6 +24,10 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     shopee_ad_shop_daily: Array.from({ length: 7 }, (_, i) => ({ date: addDays(TODAY, -i - 1), spend: 100_000 })),
     shopee_ad_balance: [{ read_at: "2026-12-15T07:20:00Z", balance: 9_000_000, auto_top_up: null }],
     shopee_reviews: [],
+    shopee_model_prices: [],
+    shopee_discounts: [],
+    stock_on_hand: [],
+    bundle_compositions: [],
     shopee_insight_runs: okRuns(TODAY),
     grow_alerts: [],
     ...overrides,
@@ -227,5 +231,45 @@ describe("sendMorningDigest", () => {
     await expect(sendMorningDigest(deps)).rejects.toThrow("connection lost")
     expect(tables.grow_alerts).toEqual([])
     expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 2 })
+  })
+})
+
+describe("offers in the morning email", () => {
+  const price = (model_id: number, current_price: number, read_at = `${TODAY}T00:31:00Z`) => ({
+    item_id: 10, model_id, original_price: 289_000, current_price, stock: 5, read_at,
+  })
+  const packs = (read_at?: string) => ({
+    shopee_listing_map: [
+      { item_id: 10, model_id: 1, sku: "Lumi-001", pack_size: "single" },
+      { item_id: 10, model_id: 2, sku: "Lumi-001", pack_size: "bundle_2" },
+    ],
+    shopee_model_prices: [price(1, 218_000, read_at), price(2, 578_000, read_at)],
+  })
+
+  it("says which offers need a look, once a week while it lasts", async () => {
+    const { deps, emails, later, tables } = setup(packs(), "2026-12-15T01:00:00Z")
+    expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+    expect(emails[0].html).toContain("<h3>Prices and discounts to check</h3>")
+    expect(emails[0].html).toContain("packs cost more than buying singles")
+    expect(emails[0].html).toContain("/grow?tab=offers")
+    later(24)
+    tables.shopee_model_prices.forEach((row) => (row.read_at = "2026-12-16T00:31:00Z"))
+    tables.shopee_insight_runs = okRuns("2026-12-16")
+    expect((await sendMorningDigest(deps)).sent).toBe(false)
+  })
+
+  it("does not pass off an old reading as today's", async () => {
+    const { deps, emails } = setup(packs("2026-12-13T22:31:00Z"), "2026-12-15T01:00:00Z")
+    await sendMorningDigest(deps)
+    expect(emails).toEqual([])
+  })
+
+  it("still sends the rest when the offers cannot be loaded", async () => {
+    const { deps, emails, tables } = setup({
+      shopee_reviews: [{ comment_id: 1, item_id: 10, stars: 1, body: "bad", created_at: "2026-12-14T10:00:00Z" }],
+    }, "2026-12-15T01:00:00Z")
+    delete (tables as Record<string, unknown>).shopee_model_prices
+    expect((await sendMorningDigest(deps)).items).toBe(2)
+    expect(emails[0].html).toContain("Prices and discounts: ")
   })
 })

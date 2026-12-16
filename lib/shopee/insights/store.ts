@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 
-import type { AdDay, AdMetrics, Campaign, CampaignDay, Keyword, Listing, Review } from "./client"
+import type { AdDay, AdMetrics, Campaign, CampaignDay, Discount, Keyword, Listing, ModelPrice, Review } from "./client"
 
 export type RunResult = { status: "ok" | "failed" | "skipped"; message?: string; cursor?: unknown }
 
@@ -18,6 +18,8 @@ export interface InsightsStore {
   /** Synced Shopee orders with no buyer row yet, oldest first. */
   ordersWithoutBuyer(limit: number): Promise<{ id: string; orderSn: string }[]>
   saveBuyers(rows: { orderId: string; buyerKey: string | null }[]): Promise<void>
+  /** Keeps only this reading: rows it does not have are dropped. */
+  saveOffers(readAt: Date, prices: ModelPrice[], discounts: Discount[]): Promise<void>
   /** Listings that were live at the latest reading. */
   liveListingIds(): Promise<number[]>
   startRun(job: string, part: string, runDate: string): Promise<number>
@@ -151,6 +153,38 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
 
     saveBuyers: (rows) =>
       upsert("shopee_order_buyers", rows.map((row) => ({ order_id: row.orderId, buyer_key: row.buyerKey })), "order_id"),
+
+    async saveOffers(readAt, prices, discounts) {
+      const read_at = readAt.toISOString()
+      await upsert(
+        "shopee_model_prices",
+        prices.map((row) => ({
+          item_id: row.itemId,
+          model_id: row.modelId,
+          original_price: row.originalPrice,
+          current_price: row.currentPrice,
+          stock: row.stock,
+          read_at,
+        })),
+        "item_id,model_id"
+      )
+      await upsert(
+        "shopee_discounts",
+        discounts.map((row) => ({
+          discount_id: row.discountId,
+          name: row.name,
+          start_at: row.startAt.toISOString(),
+          end_at: row.endAt.toISOString(),
+          prices: row.prices,
+          read_at,
+        })),
+        "discount_id"
+      )
+      for (const table of ["shopee_model_prices", "shopee_discounts"]) {
+        const { error } = await supabase.from(table).delete().lt("read_at", read_at)
+        if (error) fail(`drop older ${table}`, error)
+      }
+    },
 
     async liveListingIds() {
       const latest = await supabase

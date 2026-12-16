@@ -26,9 +26,9 @@ describe("runInsightJob", () => {
   it("runs every daily part and records it", async () => {
     const { start, data } = setup()
     const result = await start("daily")
-    expect(result.parts).toEqual(["ads", "listings", "reviews", "buyers"].map((part) => ({ part, status: "ok" })))
+    expect(result.parts).toEqual(["ads", "listings", "reviews", "buyers", "offers"].map((part) => ({ part, status: "ok" })))
     expect(data.runs.map((r) => [r.job, r.part, r.runDate, r.status])).toEqual(
-      ["ads", "listings", "reviews", "buyers"].map((part) => ["daily", part, "2026-12-15", "ok"])
+      ["ads", "listings", "reviews", "buyers", "offers"].map((part) => ["daily", part, "2026-12-15", "ok"])
     )
   })
 
@@ -39,6 +39,7 @@ describe("runInsightJob", () => {
       { part: "listings", status: "ok" },
       { part: "reviews", status: "failed", message: "reviews are down" },
       { part: "buyers", status: "ok" },
+      { part: "offers", status: "ok" },
     ])
   })
 
@@ -54,7 +55,7 @@ describe("runInsightJob", () => {
     await start("daily")
     down = false
     calls.length = 0
-    expect((await start("daily")).parts.map((p) => p.status)).toEqual(["already_done", "already_done", "ok", "already_done"])
+    expect((await start("daily")).parts.map((p) => p.status)).toEqual(["already_done", "already_done", "ok", "already_done", "already_done"])
     expect(calls.map((c) => c.method)).toEqual(["getReviewPage"])
   })
 

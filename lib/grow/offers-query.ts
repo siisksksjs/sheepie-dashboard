@@ -1,0 +1,141 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
+
+import { DEFAULT_PACK_SIZE, getPackMultiplier, isValidPackSize } from "@/lib/products/pack-sizes"
+import { fetchAllRows } from "@/lib/supabase/fetch-all"
+import type { ShopeeDiscountRow, ShopeeModelPriceRow } from "@/lib/types/database.types"
+import { addDays, jakartaDate } from "./dates"
+import { loadCampaignAdDays, loadCampaigns, loadProducts, must } from "./load"
+import { adCostPerOrder, checkOffers, modelLabel, safePrices, type OfferModel, type OfferWarning, type SafePrices } from "./offers"
+import { PRODUCT_ROWS, rowForSku } from "./products"
+
+const AD_WINDOW_DAYS = 28
+
+export type OfferPrice = { key: string; label: string; price: number; safe: SafePrices }
+
+export type Offers = {
+  /** Each product and pack on sale, at its lowest price when several listings sell it. */
+  prices: OfferPrice[]
+  warnings: OfferWarning[]
+  /** Options on sale that no product is linked to, so nothing about them is checked. */
+  unlinked: number
+  /** Null before the first reading. */
+  readAt: string | null
+}
+
+type KitPartRow = { bundle_sku: string; component_sku: string; quantity: number }
+type ListingMapRow = { item_id: number; model_id: number; sku: string | null; pack_size: string | null }
+
+/** What one order from an ad costs for each listing, over the last 28 complete days. */
+async function loadAdCosts(supabase: SupabaseClient, now: Date): Promise<(itemId: number) => number | null> {
+  const today = jakartaDate(now)
+  const [campaigns, days] = await Promise.all([
+    loadCampaigns(supabase),
+    loadCampaignAdDays(supabase, addDays(today, -AD_WINDOW_DAYS), addDays(today, -1)),
+  ])
+  const items = new Map(campaigns.map((row) => [Number(row.campaign_id), row.item_ids.map(Number)]))
+  const totals = new Map<number, { spend: number; orders: number }>()
+  for (const day of days) {
+    for (const itemId of items.get(Number(day.campaign_id)) ?? []) {
+      const total = totals.get(itemId) ?? { spend: 0, orders: 0 }
+      total.spend += Number(day.spend)
+      total.orders += Number(day.direct_orders)
+      totals.set(itemId, total)
+    }
+  }
+  return (itemId) => {
+    const total = totals.get(itemId)
+    return total ? adCostPerOrder(total.spend, total.orders) : null
+  }
+}
+
+/** A kit costs what its parts cost now. Its own saved cost is only a fallback: nobody updates it when a part changes. */
+function withKitCosts(saved: ReadonlyMap<string, number | null>, parts: KitPartRow[]): Map<string, number | null> {
+  const costs = new Map(saved)
+  for (const kit of new Set(parts.map((part) => part.bundle_sku))) {
+    const prices = parts
+      .filter((part) => part.bundle_sku === kit)
+      .map((part) => Number(saved.get(part.component_sku) ?? 0) * Number(part.quantity))
+    if (prices.every((price) => price > 0)) costs.set(kit, prices.reduce((sum, price) => sum + price, 0))
+  }
+  return costs
+}
+
+function toPriceList(models: OfferModel[], bundleSkus: ReadonlySet<string>): OfferPrice[] {
+  const lowest = new Map<string, OfferModel>()
+  const withAds = new Map<string, number>()
+  for (const model of models) {
+    const key = `${model.sku}:${model.packs}`
+    if (model.price < (lowest.get(key)?.price ?? Infinity)) lowest.set(key, model)
+    // A listing without ads of its own does not make the product cheaper to advertise.
+    if (model.safe.withAds !== null) withAds.set(key, Math.max(withAds.get(key) ?? 0, model.safe.withAds))
+  }
+  const position = (model: OfferModel) => PRODUCT_ROWS.findIndex((row) => row.key === rowForSku(model.sku, bundleSkus))
+  return [...lowest]
+    .sort(([, a], [, b]) => position(a) - position(b) || a.name.localeCompare(b.name) || a.packs - b.packs)
+    .map(([key, model]) => ({
+      key,
+      label: modelLabel(model),
+      price: model.price,
+      safe: { withAds: withAds.get(key) ?? null, asExtra: model.safe.asExtra },
+    }))
+}
+
+/** The latest prices and discounts, and everything about them that needs a look. */
+export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<Offers> {
+  const [{ bundleSkus, costs: savedCosts, names }, kitParts, mapRows, priceRows, discountRows, stockRows, adCost] = await Promise.all([
+    loadProducts(supabase),
+    supabase
+      .from("bundle_compositions")
+      .select("bundle_sku, component_sku, quantity")
+      .then((result) => must(result) as KitPartRow[]),
+    fetchAllRows<ListingMapRow>(() =>
+      supabase.from("shopee_listing_map").select("item_id, model_id, sku, pack_size").order("item_id").order("model_id")
+    ).then(must),
+    fetchAllRows<ShopeeModelPriceRow>(() =>
+      supabase.from("shopee_model_prices").select("*").order("item_id").order("model_id")
+    ).then(must),
+    fetchAllRows<ShopeeDiscountRow>(() => supabase.from("shopee_discounts").select("*").order("discount_id")).then(must),
+    supabase
+      .from("stock_on_hand")
+      .select("sku, current_stock")
+      .then((result) => must(result) as { sku: string; current_stock: number }[]),
+    loadAdCosts(supabase, now),
+  ])
+
+  const costs = withKitCosts(savedCosts, kitParts)
+  const linked = new Map(mapRows.map((row) => [`${Number(row.item_id)}:${Number(row.model_id)}`, row]))
+  const onSale = priceRows.filter((row) => Number(row.stock) > 0)
+  const models = onSale.flatMap((row): OfferModel[] => {
+    const itemId = Number(row.item_id)
+    const modelId = Number(row.model_id)
+    const { sku, pack_size } = linked.get(`${itemId}:${modelId}`) ?? { sku: null, pack_size: null }
+    if (!sku) return []
+    const packs = getPackMultiplier(pack_size && isValidPackSize(pack_size) ? pack_size : DEFAULT_PACK_SIZE)
+    const unitCost = costs.get(sku)
+    return [
+      {
+        itemId,
+        modelId,
+        sku,
+        name: names.get(sku) ?? sku,
+        isKit: bundleSkus.has(sku),
+        packs,
+        price: Number(row.current_price),
+        stock: Number(row.stock),
+        safe: safePrices(unitCost ? Number(unitCost) * packs : null, adCost(itemId)),
+      },
+    ]
+  })
+
+  return {
+    prices: toPriceList(models, bundleSkus),
+    warnings: checkOffers({
+      models,
+      discounts: discountRows.map((row) => ({ id: Number(row.discount_id), name: row.name, endAt: row.end_at, prices: row.prices })),
+      stockBySku: new Map(stockRows.map((row) => [row.sku, Number(row.current_stock)])),
+      now,
+    }),
+    unlinked: onSale.length - models.length,
+    readAt: priceRows[0]?.read_at ?? null,
+  }
+}

@@ -232,3 +232,18 @@ describe("weeklyKeywords", () => {
     expect(error?.message).toBe("1 of 2 listings failed: no keywords for this one")
   })
 })
+
+describe("offers", () => {
+  it("saves prices with running discounts and those that ended in the last 14 days", async () => {
+    const { error, data, calls } = await run(part("offers"))
+    expect(error).toBeNull()
+    expect(data.offers).toMatchObject({ readAt: NOW, prices: [{ itemId: 10, modelId: 1 }], discounts: [] })
+    expect(calls.find((c) => c.method === "listDiscounts")?.args).toEqual([new Date("2026-11-30T22:30:00Z")])
+  })
+
+  it("fails without saving when Shopee sends no prices", async () => {
+    const { error, data } = await run(part("offers"), { client: fakeClient({ listModelPrices: async () => [] }) })
+    expect(error?.message).toBe("Shopee sent no prices")
+    expect(data.offers).toBeNull()
+  })
+})

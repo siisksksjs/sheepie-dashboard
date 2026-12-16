@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils"
 export const GROW_TABS = [
   { key: "profit", label: "Profit" },
   { key: "ads", label: "Ads" },
+  { key: "offers", label: "Offers" },
   { key: "listings", label: "Listings" },
   { key: "customers", label: "Customers" },
 ] as const

@@ -1,4 +1,4 @@
-import type { AdDay, Campaign, CampaignDay, InsightsClient, Listing, Review } from "./client"
+import type { AdDay, Campaign, CampaignDay, Discount, InsightsClient, Listing, ModelPrice, Review } from "./client"
 import type { InsightsStore } from "./store"
 
 export function adDay(date: string, spend = 100): AdDay {
@@ -38,6 +38,10 @@ export function fakeClient(overrides: Partial<InsightsClient> = {}) {
     getReviewPage: async () => ({ reviews: [review(1)], nextCursor: null }),
     getBuyerIds: async (sns) => new Map(sns.map((sn, i) => [sn, 9_000_001 + i])),
     getKeywords: async () => [{ keyword: "eye mask", searchVolume: 100, suggestedBid: 200, qualityScore: 10 }],
+    listModelPrices: async (): Promise<ModelPrice[]> => [
+      { itemId: 10, modelId: 1, originalPrice: 289_000, currentPrice: 218_000, stock: 46 },
+    ],
+    listDiscounts: async () => [],
     ...overrides,
   }
   const client = Object.fromEntries(
@@ -65,6 +69,7 @@ export function fakeStore(options: { orders?: { id: string; orderSn: string }[] 
     reviews: new Map<number, Review>(),
     keywords: new Map<string, unknown>(),
     buyers: new Map<string, string | null>(),
+    offers: null as { readAt: Date; prices: ModelPrice[]; discounts: Discount[] } | null,
     runs: [] as FakeRun[],
   }
   const store: InsightsStore = {
@@ -81,6 +86,7 @@ export function fakeStore(options: { orders?: { id: string; orderSn: string }[] 
     saveKeywords: async (week, itemId, rows) => rows.forEach((row) => data.keywords.set(`${itemId}:${row.keyword}:${week}`, row)),
     ordersWithoutBuyer: async (limit) => (options.orders ?? []).filter((o) => !data.buyers.has(o.id)).slice(0, limit),
     saveBuyers: async (rows) => rows.forEach((row) => data.buyers.set(row.orderId, row.buyerKey)),
+    saveOffers: async (readAt, prices, discounts) => void (data.offers = { readAt, prices, discounts }),
     liveListingIds: async () => [10, 20],
     startRun: async (job, part, runDate) => data.runs.push({ id: data.runs.length + 1, job, part, runDate, status: "running" }),
     finishRun: async (id, result) => void Object.assign(data.runs[id - 1], result),

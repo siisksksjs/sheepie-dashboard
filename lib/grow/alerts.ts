@@ -13,6 +13,7 @@ import {
   loadShopAdDays,
   must,
 } from "./load"
+import { loadOffers } from "./offers-query"
 import { balanceIsLow, balanceRunway, budgetUsedEarly } from "./pace"
 import { rowLabel } from "./products"
 import { formatCurrency } from "@/lib/utils"
@@ -23,12 +24,13 @@ const LOW_STARS = 3
 const REVIEW_NEWS_DAYS = 3
 const CONVERSION_QUIET_HOURS = 14 * 24
 const BALANCE_QUIET_HOURS = 24
-const DAILY_PARTS = ["ads", "listings", "reviews", "buyers"]
+const DAILY_PARTS = ["ads", "listings", "reviews", "buyers", "offers"]
 const PART_LABELS: Record<string, string> = {
   ads: "Ads",
   listings: "Listings",
   reviews: "Reviews",
   buyers: "Buyers",
+  offers: "Prices and discounts",
   keywords: "Keywords",
   ads_hourly: "Hourly ad check",
 }
@@ -40,7 +42,7 @@ export type AlertDeps = { supabase: SupabaseClient; now: () => Date; fetchImpl?:
 /** `quietHours` null means the alert is only ever sent once. */
 type Claim = { key: string; quietHours: number | null }
 type Email = { subject: string; html: string }
-type DigestItem = Claim & { section: "reviews" | "conversion" | "reads"; html: string }
+type DigestItem = Claim & { section: "offers" | "reviews" | "conversion" | "reads"; html: string }
 
 function link(tab: string): string {
   const url = `${GROW_URL}?tab=${tab}`
@@ -175,6 +177,27 @@ async function findConversionDrops(
   })
 }
 
+async function findOfferProblems(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
+  const today = jakartaDate(now)
+  try {
+    const { warnings, readAt } = await loadOffers(supabase, now)
+    // Without a reading from today, findFailedReads says so instead.
+    if (!readAt || jakartaDate(new Date(readAt)) !== today) return []
+    return warnings.map(({ key, quietHours, text }) => ({ section: "offers", key, quietHours, html: escapeHtml(text) }))
+  } catch (error) {
+    // The other news still goes out.
+    const reason = error instanceof Error ? error.message : "unknown error"
+    return [
+      {
+        section: "reads",
+        key: `failed:offer_check:${today}`,
+        quietHours: null,
+        html: `${PART_LABELS.offers}: the check failed (${escapeHtml(reason)})`,
+      },
+    ]
+  }
+}
+
 async function findFailedReads(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
   const today = jakartaDate(now)
   const runs = must(
@@ -205,6 +228,7 @@ async function findFailedReads(supabase: SupabaseClient, now: Date): Promise<Dig
 }
 
 const SECTIONS: { key: DigestItem["section"]; title: string; tab: string }[] = [
+  { key: "offers", title: "Prices and discounts to check", tab: "offers" },
   { key: "reviews", title: "New reviews of 3 stars or fewer", tab: "listings" },
   { key: "conversion", title: "Fewer ad clicks are becoming orders", tab: "listings" },
   { key: "reads", title: "Shopee data that could not be read today", tab: "profit" },
@@ -224,6 +248,7 @@ export async function sendMorningDigest(deps: AlertDeps): Promise<{ sent: boolea
 
   const found = (
     await Promise.all([
+      findOfferProblems(supabase, now),
       findLowReviews(supabase, now, productName),
       findConversionDrops(supabase, today, productName),
       findFailedReads(supabase, now),

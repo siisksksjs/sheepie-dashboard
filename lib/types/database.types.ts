@@ -444,6 +444,22 @@ export type ShopeeReviewRow = {
   body: string | null
   created_at: string
 }
+export type ShopeeModelPriceRow = {
+  item_id: number
+  model_id: number
+  original_price: number
+  current_price: number
+  stock: number
+  read_at: string
+}
+export type ShopeeDiscountRow = {
+  discount_id: number
+  name: string
+  start_at: string
+  end_at: string
+  prices: { itemId: number; modelId: number; price: number }[]
+  read_at: string
+}
 export type ShopeeKeywordRow = {
   item_id: number
   keyword: string

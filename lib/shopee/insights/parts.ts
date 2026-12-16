@@ -7,6 +7,8 @@ import type { InsightsStore } from "./store"
 const RECENT_DAYS = 7
 const WINDOW_DAYS = 28
 const HISTORY_MONTHS = 6
+/** How long ago a discount may have ended and still be worth a warning. */
+const ENDED_DISCOUNT_DAYS = 14
 const BUYER_ORDERS_PER_RUN = 500
 /** This many orders without a single buyer means Shopee stopped sending them. */
 const SUSPICIOUS_BLANKS = 3
@@ -118,11 +120,20 @@ const buyers: Part = async ({ client, store, buyerSecret }) => {
   )
 }
 
-export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers"; run: Part }[] = [
+const offers: Part = async ({ client, store, now }) => {
+  const readAt = now()
+  const prices = await client.listModelPrices()
+  if (prices.length === 0) throw new Error("Shopee sent no prices")
+  const since = new Date(readAt.getTime() - ENDED_DISCOUNT_DAYS * 86_400_000)
+  await store.saveOffers(readAt, prices, await client.listDiscounts(since))
+}
+
+export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers" | "offers"; run: Part }[] = [
   { name: "ads", run: ads },
   { name: "listings", run: listings },
   { name: "reviews", run: reviews },
   { name: "buyers", run: buyers },
+  { name: "offers", run: offers },
 ]
 
 /** Today's spend, with fresh budgets, for the pace alerts. */

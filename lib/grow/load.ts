@@ -27,14 +27,16 @@ export function must<T>(result: { data: T; error: { message: string } | null }):
 }
 
 export async function loadProducts(supabase: SupabaseClient) {
-  const products = must(await supabase.from("products").select("sku, is_bundle, cost_per_unit")) as {
+  const products = must(await supabase.from("products").select("sku, name, is_bundle, cost_per_unit")) as {
     sku: string
+    name: string
     is_bundle: boolean
     cost_per_unit: number | null
   }[]
   return {
     bundleSkus: new Set(products.filter((product) => product.is_bundle).map((product) => product.sku)),
     costs: new Map(products.map((product) => [product.sku, product.cost_per_unit])),
+    names: new Map(products.map((product) => [product.sku, product.name])),
   }
 }
 

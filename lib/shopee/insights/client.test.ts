@@ -23,8 +23,8 @@ function setup(respond: (name: string, params: Params) => unknown) {
 const range = (n: number, from = 1) => Array.from({ length: n }, (_, i) => i + from)
 
 describe("read-only guard", () => {
-  it("allows exactly 12 reading endpoints", () => {
-    expect(ALLOWED_PATHS.size).toBe(12)
+  it("allows exactly 15 reading endpoints", () => {
+    expect(ALLOWED_PATHS.size).toBe(15)
     for (const path of ALLOWED_PATHS) expect(path.split("/").pop()).toMatch(/^get_/)
   })
 
@@ -45,7 +45,10 @@ describe("read-only guard", () => {
       "ads/get_product_campaign_daily_performance": { response: [] },
       "ads/get_recommended_keyword_list": { response: { suggested_keyword_list: [] } },
       "product/get_item_list": { response: { item: [{ item_id: 1 }] } },
-      "product/get_item_base_info": { response: { item_list: [] } },
+      "product/get_item_base_info": { response: { item_list: [{ item_id: 1, has_model: true }] } },
+      "product/get_model_list": { response: { model: [] } },
+      "discount/get_discount_list": { response: { discount_list: [{ discount_id: 1, end_time: 1797315772 }], more: false } },
+      "discount/get_discount": { response: { item_list: [], more: false } },
       "product/get_item_extra_info": { response: { item_list: [] } },
       "product/get_comment": { response: { item_comment_list: [], more: false } },
       "order/get_order_detail": { response: { order_list: [] } },
@@ -60,6 +63,8 @@ describe("read-only guard", () => {
     await client.getReviewPage("")
     await client.getBuyerIds(["SN"])
     await client.getKeywords(1)
+    await client.listModelPrices()
+    await client.listDiscounts(new Date(0))
     expect(new Set(calls.map((c) => `/api/v2/${c.name}`))).toEqual(ALLOWED_PATHS)
     expect(calls.every((c) => c.method === "GET")).toBe(true)
   })
@@ -265,5 +270,84 @@ describe("keywords", () => {
     expect(await client.getKeywords(1)).toEqual([
       { keyword: "bantal", searchVolume: 791760, suggestedBid: 200, qualityScore: 10 },
     ])
+  })
+})
+
+describe("prices", () => {
+  const option = (model_id: number, original: unknown, current: unknown, stock = 5) => ({
+    model_id, model_name: "Blue,Single", price_info: [{ original_price: original, current_price: current }],
+    stock_info_v2: { summary_info: { total_available_stock: stock } },
+  })
+  const shop = (base: unknown[], models: unknown) =>
+    setup((name) => {
+      if (name === "product/get_item_list") return { response: { item: [{ item_id: 10 }, { item_id: 20 }], has_next_page: false } }
+      if (name === "product/get_item_base_info") return { response: { item_list: base } }
+      return { response: models }
+    })
+
+  it("reads every option of live listings, and the listing's own price when it has none", async () => {
+    const { calls, client } = shop(
+      [
+        { item_id: 10, has_model: true },
+        { item_id: 20, has_model: false, ...option(0, 306000, 299000.4, 90), item_name: "Kit" },
+      ],
+      { model: [option(1, 289000, 218000, 46), option(2, 578000, 578000)] }
+    )
+    expect(await client.listModelPrices()).toEqual([
+      { itemId: 10, modelId: 1, originalPrice: 289000, currentPrice: 218000, stock: 46 },
+      { itemId: 10, modelId: 2, originalPrice: 578000, currentPrice: 578000, stock: 5 },
+      { itemId: 20, modelId: 0, originalPrice: 306000, currentPrice: 299000, stock: 90 },
+    ])
+    expect(calls.filter((c) => c.name === "product/get_item_list").map((c) => c.params.item_status)).toEqual(["NORMAL"])
+    expect(calls.filter((c) => c.name === "product/get_model_list").map((c) => c.params.item_id)).toEqual([10])
+  })
+
+  it.each([
+    ["price", { ...option(1, 289000, undefined) }],
+    ["price", { ...option(1, 289000, 0) }],
+    ["price", { model_id: 1, stock_info_v2: { summary_info: { total_available_stock: 5 } } }],
+    ["stock", { model_id: 1, price_info: [{ original_price: 1, current_price: 1 }] }],
+  ])("fails when an option comes without its %s, instead of reading it as zero", async (what, broken) => {
+    const { client } = shop([{ item_id: 10, has_model: true }], { model: [broken] })
+    await expect(client.listModelPrices()).rejects.toThrow(`Shopee sent an option without its ${what}`)
+  })
+})
+
+describe("discounts", () => {
+  const SINCE = new Date("2026-12-01T00:00:00Z")
+  const at = (iso: string) => Date.parse(iso) / 1000
+
+  it("reads running ones and those that ended since, with their prices", async () => {
+    const { calls, client } = setup((name, params) => {
+      if (name === "discount/get_discount_list") {
+        if (params.discount_status === "ongoing") {
+          return {
+            response: {
+              discount_list: [{ discount_id: 1, discount_name: "promo calmi", start_time: at("2026-11-27T00:00:00Z"), end_time: at("2027-05-01T00:00:00Z") }],
+              more: false,
+            },
+          }
+        }
+        return Number(params.page_no) === 1
+          ? { response: { discount_list: [{ discount_id: 2, discount_name: "old", start_time: 1, end_time: at("2026-11-30T23:59:59Z") }], more: true } }
+          : { response: { discount_list: [{ discount_id: 3, discount_name: "12.12", start_time: 1, end_time: at("2026-12-13T00:00:00Z") }], more: false } }
+      }
+      return params.discount_id === 1 && Number(params.page_no) === 1
+        ? { response: { item_list: [{ item_id: 10, model_list: [{ model_id: 1, model_promotion_price: 88000 }, { model_id: 2, model_promotion_price: 166000 }] }], more: true } }
+        : { response: { item_list: [{ item_id: 20, item_promotion_price: 50000 }], more: false } }
+    })
+    expect(await client.listDiscounts(SINCE)).toEqual([
+      {
+        discountId: 1, name: "promo calmi", startAt: new Date("2026-11-27T00:00:00Z"), endAt: new Date("2027-05-01T00:00:00Z"),
+        prices: [{ itemId: 10, modelId: 1, price: 88000 }, { itemId: 10, modelId: 2, price: 166000 }, { itemId: 20, modelId: 0, price: 50000 }],
+      },
+      { discountId: 3, name: "12.12", startAt: new Date(1000), endAt: new Date("2026-12-13T00:00:00Z"), prices: [{ itemId: 20, modelId: 0, price: 50000 }] },
+    ])
+    expect(calls.filter((c) => c.name === "discount/get_discount").map((c) => c.params.discount_id)).toEqual([1, 1, 3])
+  })
+
+  it("accepts an answer without a list only when Shopee says there is no more", async () => {
+    expect(await setup(() => ({ response: { more: false } })).client.listDiscounts(SINCE)).toEqual([])
+    await expect(setup(() => ({ response: {} })).client.listDiscounts(SINCE)).rejects.toThrow("without its discounts")
   })
 })

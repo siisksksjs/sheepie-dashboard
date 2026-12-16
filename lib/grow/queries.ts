@@ -23,6 +23,7 @@ import {
   must,
   type DatedOrder,
 } from "./load"
+import { loadOffers, type Offers } from "./offers-query"
 import { balanceRunway } from "./pace"
 import { PRODUCT_ROWS, rowForSku, rowLabel, type ProductRowKey } from "./products"
 import { buildProfit, type ProfitReport } from "./profit"
@@ -291,6 +292,12 @@ export async function getAdsTab(now: Date): Promise<{
     totalRoas: totalSpend > 0 ? trend.reduce((sum, day) => sum + day.broadGmv, 0) / totalSpend : null,
     freshness: { today: freshness.ads_hourly, history: freshness.ads },
   }
+}
+
+export async function getOffersTab(now: Date): Promise<Offers & { freshness: Freshness }> {
+  const supabase = await createClient()
+  const [offers, freshness] = await Promise.all([loadOffers(supabase, now), getFreshness(["offers"], now)])
+  return { ...offers, freshness: freshness.offers }
 }
 
 export type ListingKeyword = KeywordChange & { inTitle: boolean }

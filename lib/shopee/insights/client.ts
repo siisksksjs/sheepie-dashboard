@@ -1,7 +1,7 @@
 import { ShopeeApiError, type ShopeeAuth, type createShopeeClient } from "../client"
 
 /**
- * Every Shopee endpoint the insights jobs may call. Stage 1 only reads, so
+ * Every Shopee endpoint the insights jobs may call. They only read, so
  * nothing that changes the shop, and no token endpoint, belongs here.
  */
 export const ALLOWED_PATHS: ReadonlySet<string> = new Set(
@@ -17,6 +17,9 @@ export const ALLOWED_PATHS: ReadonlySet<string> = new Set(
     "product/get_item_base_info",
     "product/get_item_extra_info",
     "product/get_comment",
+    "product/get_model_list",
+    "discount/get_discount_list",
+    "discount/get_discount",
     "order/get_order_detail",
   ].map((name) => `/api/v2/${name}`)
 )
@@ -66,6 +69,22 @@ export type Review = {
   stars: number
   body: string | null
   createdAt: Date
+}
+/** One option of a listing. `modelId` is 0 for a listing without options. */
+export type ModelPrice = {
+  itemId: number
+  modelId: number
+  originalPrice: number
+  /** What a buyer pays now, with any discount. */
+  currentPrice: number
+  stock: number
+}
+export type Discount = {
+  discountId: number
+  name: string
+  startAt: Date
+  endAt: Date
+  prices: { itemId: number; modelId: number; price: number }[]
 }
 export type Keyword = { keyword: string; searchVolume: number; suggestedBid: number; qualityScore: number }
 
@@ -121,6 +140,25 @@ function toAdDay(raw: Raw): AdDay {
   }
 }
 
+/** A missing price or stock is a failure: read as zero it would set off false warnings. */
+function toModelPrice(itemId: number, modelId: number, raw: Raw): ModelPrice {
+  const price = (Array.isArray(raw.price_info) ? raw.price_info[0] : undefined) as Raw | undefined
+  if (!(num(price?.current_price) > 0)) {
+    throw new ShopeeApiError("http_malformed", `Shopee sent an option without its price (listing ${itemId})`)
+  }
+  const stock = ((raw.stock_info_v2 as Raw | undefined)?.summary_info as Raw | undefined)?.total_available_stock
+  if (typeof stock !== "number") {
+    throw new ShopeeApiError("http_malformed", `Shopee sent an option without its stock (listing ${itemId})`)
+  }
+  return {
+    itemId,
+    modelId,
+    originalPrice: Math.round(num(price?.original_price)),
+    currentPrice: Math.round(num(price?.current_price)),
+    stock,
+  }
+}
+
 /** Typed, read-only Shopee calls for the insights jobs. */
 export function createInsightsClient(
   shopee: Pick<ReturnType<typeof createShopeeClient>, "request">,
@@ -158,6 +196,22 @@ export function createInsightsClient(
       const next = num(page.next_offset)
       if (next <= offset) throw new ShopeeApiError("http_malformed_cursor", "Shopee listing pages did not move forward")
       offset = next
+    }
+  }
+
+  async function readDiscountPrices(discountId: number): Promise<Discount["prices"]> {
+    const prices: Discount["prices"] = []
+    for (let page = 1; ; page++) {
+      const answer = await readObject("discount/get_discount", { discount_id: discountId, page_no: page, page_size: PAGE_SIZE })
+      for (const item of rows(answer.item_list, "discounted listings")) {
+        const itemId = num(item.item_id)
+        const models = Array.isArray(item.model_list) ? (item.model_list as Raw[]) : []
+        if (models.length === 0) prices.push({ itemId, modelId: 0, price: Math.round(num(item.item_promotion_price)) })
+        for (const model of models) {
+          prices.push({ itemId, modelId: num(model.model_id), price: Math.round(num(model.model_promotion_price)) })
+        }
+      }
+      if (!answer.more) return prices
     }
   }
 
@@ -253,6 +307,54 @@ export function createInsightsClient(
         }
       }
       return listings
+    },
+
+    /** What every option of the live listings costs now. */
+    async listModelPrices(): Promise<ModelPrice[]> {
+      const prices: ModelPrice[] = []
+      for (const batch of chunk(await listItemIds("NORMAL"), ITEM_BATCH)) {
+        const base = await readObject("product/get_item_base_info", { item_id_list: batch.join(",") })
+        for (const item of rows(base.item_list, "listing details")) {
+          const itemId = num(item.item_id)
+          if (!item.has_model) {
+            prices.push(toModelPrice(itemId, 0, item))
+            continue
+          }
+          const { model } = await readObject("product/get_model_list", { item_id: itemId })
+          prices.push(...rows(model, "options").map((option) => toModelPrice(itemId, num(option.model_id), option)))
+        }
+      }
+      return prices
+    },
+
+    /** Running discounts, and those that ended after `since`. */
+    async listDiscounts(since: Date): Promise<Discount[]> {
+      const discounts: Discount[] = []
+      for (const status of ["ongoing", "expired"]) {
+        for (let page = 1; ; page++) {
+          const answer = await readObject("discount/get_discount_list", {
+            discount_status: status,
+            page_no: page,
+            page_size: PAGE_SIZE,
+          })
+          // Shopee leaves the list out when there are none.
+          const none = answer.discount_list === undefined && answer.more === false
+          for (const raw of none ? [] : rows(answer.discount_list, "discounts")) {
+            const discountId = num(raw.discount_id)
+            const endAt = new Date(num(raw.end_time) * 1000)
+            if (status === "expired" && endAt <= since) continue
+            discounts.push({
+              discountId,
+              name: text(raw.discount_name),
+              startAt: new Date(num(raw.start_time) * 1000),
+              endAt,
+              prices: await readDiscountPrices(discountId),
+            })
+          }
+          if (!answer.more) break
+        }
+      }
+      return discounts
     },
 
     async getReviewPage(cursor: string): Promise<{ reviews: Review[]; nextCursor: string | null }> {

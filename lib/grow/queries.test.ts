@@ -6,7 +6,7 @@ import { fakeSupabase } from "./test-helpers"
 const mocks = vi.hoisted(() => ({ createClient: vi.fn() }))
 vi.mock("@/lib/supabase/server", () => ({ createClient: mocks.createClient }))
 
-const { getAdsTab, getCustomersTab, getFreshness, getListingsTab, getProfitTab } = await import("./queries")
+const { getAdsTab, getCustomersTab, getFreshness, getListingsTab, getOffersTab, getProfitTab } = await import("./queries")
 
 const TODAY = "2026-12-15"
 const NOW = new Date("2026-12-15T05:00:00Z")
@@ -377,5 +377,29 @@ describe("getCustomersTab", () => {
       { label: "LumiCloud eye mask", orders: 4 },
       { label: "Kits", orders: 3 },
     ])
+  })
+})
+
+describe("getOffersTab", () => {
+  it("shows the offers with when they were last read", async () => {
+    mocks.createClient.mockResolvedValue(
+      fakeSupabase(
+        tables({
+          shopee_model_prices: [
+            { item_id: 10, model_id: 1, original_price: 218_000, current_price: 218_000, stock: 5, read_at: "2026-12-14T22:31:00Z" },
+          ],
+          shopee_discounts: [],
+          bundle_compositions: [],
+          stock_on_hand: [{ sku: "Lumi-001", current_stock: 0 }],
+          shopee_insight_runs: [
+            { id: 1, part: "offers", status: "ok", message: null, started_at: "2026-12-14T22:31:00Z", finished_at: "2026-12-14T22:31:20Z" },
+          ],
+        })
+      )
+    )
+    const { prices, warnings, freshness } = await getOffersTab(NOW)
+    expect(prices).toHaveLength(1)
+    expect(warnings.map(({ kind }) => kind)).toEqual(["sold_out"])
+    expect(freshness).toEqual({ lastOk: "2026-12-14T22:31:20Z", lastFailed: null })
   })
 })

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { expect, it } from "vitest"
 
 import { createShopeeClient } from "../client"
@@ -84,6 +84,27 @@ it.skipIf(!envFile)(
     for (const listing of live) counts.push((await client.getKeywords(listing.itemId)).length)
     console.log({ reviews: times.length, listings: live.length, keywordsPerListing: counts.join(" ") })
     expect(times).toEqual([...times].sort((a, b) => b - a))
+  },
+  180_000
+)
+
+it.skipIf(!envFile)(
+  "every live option has a price, and discounts name the options they cover",
+  async () => {
+    const client = await liveClient()
+    const { store, data } = fakeStore()
+    const startedAt = Date.now()
+    await dailyParts.find(({ name }) => name === "offers")!.run({
+      client, store, now: () => new Date(), timeLeft: () => true, buyerSecret: undefined, progress: () => {},
+    })
+    const { prices, discounts } = data.offers!
+    console.table(prices)
+    console.table(discounts.map(({ name, endAt, prices: covered }) => ({ name, endAt: endAt.toISOString(), options: covered.length })))
+    console.log("seconds:", Math.round((Date.now() - startedAt) / 1000))
+    const live = (await client.listListings()).filter((listing) => listing.status === "NORMAL").map((listing) => listing.itemId)
+    expect(new Set(prices.map((price) => price.itemId))).toEqual(new Set(live))
+    expect(discounts.flatMap((discount) => discount.prices).filter((price) => !(price.price > 0))).toEqual([])
+    if (process.env.LIVE_OFFERS_FILE) writeFileSync(process.env.LIVE_OFFERS_FILE, JSON.stringify(data.offers))
   },
   180_000
 )

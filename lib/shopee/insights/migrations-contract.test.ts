@@ -61,3 +61,14 @@ describe("shopee insights schedule migration", () => {
     expect(sql).toContain("timeout_milliseconds := 290000")
   })
 })
+
+describe("shopee offers migration", () => {
+  it.each(["shopee_model_prices", "shopee_discounts"])("%s is readable by signed-in users and nobody else", async (table) => {
+    const sql = await readFile("supabase/migrations/20261216000100_add_shopee_offers.sql", "utf8")
+    expect(sql).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`)
+    expect(sql).toContain(`REVOKE ALL ON ${table} FROM PUBLIC, anon, authenticated`)
+    expect(sql).toContain(`GRANT ALL ON ${table} TO service_role`)
+    expect(sql).toContain(`GRANT SELECT ON ${table} TO authenticated`)
+    expect(sql).toMatch(new RegExp(`ON ${table} FOR SELECT TO authenticated USING \\(true\\)`))
+  })
+})
