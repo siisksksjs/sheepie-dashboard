@@ -14,17 +14,15 @@ function Amount({ label, amount }: { label: string; amount: number | null }) {
 }
 
 function SafePrice({ offer }: { offer: OfferPrice }) {
-  const { label, price, safe } = offer
-  const losesAlways = safe.asExtra !== null && price < safe.asExtra
-  const losesWithAds = !losesAlways && safe.withAds !== null && price < safe.withAds
+  const { label, price, safe, risk } = offer
   return (
     <li className="grid grid-cols-2 gap-x-5 gap-y-3 py-4 first:pt-0 last:pb-0 md:grid-cols-[1.6fr_0.8fr_0.8fr_0.8fr] md:items-center">
       <div className="col-span-2 min-w-0 md:col-span-1">
         <h3 className="break-words font-body text-[14.5px] font-bold leading-snug">{label}</h3>
-        {(losesAlways || losesWithAds || safe.asExtra === null) && (
+        {(risk || safe.asExtra === null) && (
           <p className="mt-1">
-            {losesAlways && <Tag variant="destructive">Can lose money on every order</Tag>}
-            {losesWithAds && <Tag variant="warning">Can lose money on ad orders</Tag>}
+            {risk === "always" && <Tag variant="destructive">Can lose money on every order</Tag>}
+            {risk === "ads" && <Tag variant="warning">Can lose money on ad orders</Tag>}
             {safe.asExtra === null && <Tag variant="secondary">Product cost missing</Tag>}
           </p>
         )}
@@ -61,7 +59,7 @@ export function OffersTab({ prices, warnings, unlinked, readAt, freshness }: Awa
       {readAt !== null && (
         <GrowSection
           title="Lowest safe prices"
-          note="Below these you can lose money. They cover product cost and a Shopee fee of 28%, which is more than most orders pay. An ad order also covers the ads that brought it. An extra is added to an order that already paid for its ads. Packaging is not included."
+          note="Below these you can lose money. They cover product cost and a Shopee fee of 28%, which is more than most orders pay. An ad order also covers the ads that brought it. An extra is added to an order that already paid for its ads. Packaging is not included. A dash means a cost is missing, or ads brought fewer than 10 orders in 28 days."
         >
           {unlinked > 0 && (
             <div className="mb-4">

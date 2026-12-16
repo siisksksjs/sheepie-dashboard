@@ -258,10 +258,14 @@ describe("offers in the morning email", () => {
     expect((await sendMorningDigest(deps)).sent).toBe(false)
   })
 
-  it("does not pass off an old reading as today's", async () => {
-    const { deps, emails } = setup(packs("2026-12-13T22:31:00Z"), "2026-12-15T01:00:00Z")
-    await sendMorningDigest(deps)
-    expect(emails).toEqual([])
+  it("says the offers were not read instead of passing off an old reading as today's", async () => {
+    const { deps, emails } = setup(
+      { ...packs("2026-12-13T22:31:00Z"), shopee_insight_runs: okRuns(TODAY).filter(({ part }) => part !== "offers") },
+      "2026-12-15T01:00:00Z"
+    )
+    expect((await sendMorningDigest(deps)).items).toBe(1)
+    expect(emails[0].html).toContain("Prices and discounts: it did not run today")
+    expect(emails[0].html).not.toContain("packs cost more")
   })
 
   it("still sends the rest when the offers cannot be loaded", async () => {

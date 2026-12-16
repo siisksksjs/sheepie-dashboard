@@ -12,6 +12,7 @@ const model = (extra: Partial<OfferModel> = {}): OfferModel => ({
   sku: "Lumi-001",
   name: "LumiCloud Eyemask Blue",
   isKit: false,
+  parts: [{ sku: "Lumi-001", name: "LumiCloud Eyemask Blue" }],
   packs: 1,
   price: 218_000,
   stock: 46,
@@ -21,6 +22,7 @@ const model = (extra: Partial<OfferModel> = {}): OfferModel => ({
 const discount = (extra: Partial<OfferDiscount> = {}): OfferDiscount => ({
   id: 5,
   name: "promo lumi",
+  startAt: "2026-11-01T00:00:00Z",
   endAt: "2026-12-10T05:00:00Z",
   prices: [{ itemId: 10, modelId: 1, price: 200_000 }],
   ...extra,
@@ -68,7 +70,7 @@ describe("checkOffers", () => {
       ],
     })
     expect(found).toHaveLength(1)
-    expect(found[0]).toMatchObject({ kind: "pack_price", key: "pack_price:10:Lumi-001", quietHours: 168 })
+    expect(found[0]).toMatchObject({ kind: "pack_price", key: "pack_price:10:Lumi-001", quietHours: 162 })
     expect(plain(found[0].text)).toBe(
       "LumiCloud Eyemask Blue: packs cost more than buying singles. Pack of 2 is Rp 578.000, 2 singles are Rp 436.000. Pack of 3 is Rp 867.000, 3 singles are Rp 654.000."
     )
@@ -82,12 +84,17 @@ describe("checkOffers", () => {
 
   it("warns when a price is below the safe limit, and says when even an extra loses money", () => {
     const [withAds] = check({ models: [model({ price: 152_999 })] })
-    expect(withAds).toMatchObject({ kind: "below_safe", key: "below_safe:10:1", quietHours: 168 })
+    expect(withAds).toMatchObject({ kind: "below_safe", key: "below_safe:10:1:152999", quietHours: 162 })
     expect(plain(withAds.text)).toBe("LumiCloud Eyemask Blue sells for Rp 152.999. Below Rp 153.000, an order that came from an ad can lose money.")
     const [always] = check({ models: [model({ price: 89_999 })] })
     expect(plain(always.text)).toBe("LumiCloud Eyemask Blue sells for Rp 89.999. Below Rp 90.000, every order can lose money.")
     expect(check({ models: [model({ price: 153_000 })] })).toEqual([])
     expect(check({ models: [model({ price: 1_000, safe: { withAds: null, asExtra: null } })] })).toEqual([])
+  })
+
+  it("is news again when the price changes", () => {
+    const keys = [150_000, 50_000].map((price) => check({ models: [model({ price })] })[0].key)
+    expect(new Set(keys).size).toBe(2)
   })
 
   it("leaves options that are out of stock alone: nobody can buy them", () => {
@@ -96,12 +103,39 @@ describe("checkOffers", () => {
   })
 
   it("warns when none are left here and Shopee still sells them, but not for kits or unknown stock", () => {
-    const models = [model(), model({ modelId: 2, packs: 2, price: 400_000, stock: 3 }), model({ modelId: 3, sku: "Kit", isKit: true })]
+    const models = [model(), model({ modelId: 2, packs: 2, price: 400_000, stock: 3 }), model({ modelId: 3, sku: "Kit", isKit: true, parts: [] })]
     const [soldOut, ...others] = check({ models, stockBySku: new Map([["Lumi-001", 0], ["Kit", 0]]) })
     expect(others).toEqual([])
-    expect(soldOut).toMatchObject({ kind: "sold_out", key: "sold_out:Lumi-001", quietHours: 72 })
-    expect(soldOut.text).toBe("LumiCloud Eyemask Blue: the dashboard counts none left, but Shopee still sells it. Set its stock to 0 in Shopee.")
+    expect(soldOut).toMatchObject({ kind: "sold_out", key: "sold_out:Lumi-001", quietHours: 66 })
+    expect(soldOut.text).toBe("LumiCloud Eyemask Blue: the dashboard counts none left, but Shopee still sells it. Set that stock to 0 in Shopee.")
     expect(check({ models: [model()], stockBySku: new Map() })).toEqual([])
+  })
+
+  it("names the kits that still sell a product that ran out", () => {
+    const kit = model({
+      modelId: 3, sku: "Kit", name: "Silence & Darkness Kit", isKit: true,
+      parts: [{ sku: "Lumi-001", name: "LumiCloud Eyemask Blue" }, { sku: "Calmi-002", name: "CalmiCloud Earplug White" }],
+    })
+    const stockBySku = new Map([["Lumi-001", 0], ["Calmi-002", 5]])
+    const text = (models: OfferModel[]) => check({ models, stockBySku }).map((warning) => warning.text)
+    expect(text([kit])).toEqual([
+      "LumiCloud Eyemask Blue: the dashboard counts none left, but Shopee still sells it in Silence & Darkness Kit. Set that stock to 0 in Shopee.",
+    ])
+    expect(text([model(), kit])).toEqual([
+      "LumiCloud Eyemask Blue: the dashboard counts none left, but Shopee still sells it, also in Silence & Darkness Kit. Set that stock to 0 in Shopee.",
+    ])
+  })
+
+  it("stays quiet about an ending discount when the next one is already scheduled", () => {
+    const ending = discount({ endAt: "2026-12-18T05:00:00Z" })
+    const next = (extra: Partial<OfferDiscount>) =>
+      discount({ id: 6, name: "next", startAt: "2026-12-18T05:30:00Z", endAt: "2027-01-31T05:00:00Z", ...extra })
+    const keys = (...discounts: OfferDiscount[]) => check({ models: [model()], discounts }).map((warning) => warning.kind)
+    expect(keys(ending, next({}))).toEqual([])
+    expect(keys(ending, next({ startAt: "2026-12-20T05:00:00Z" }))).toEqual(["discount_ending"])
+    expect(keys(ending, next({ prices: [{ itemId: 10, modelId: 2, price: 1 }] }))).toEqual(["discount_ending"])
+    // A short one that has not started yet is not ending.
+    expect(keys(discount({ startAt: "2026-12-17T05:00:00Z", endAt: "2026-12-17T09:00:00Z" }))).toEqual([])
   })
 
   it("warns once when a discount ends within 3 days", () => {

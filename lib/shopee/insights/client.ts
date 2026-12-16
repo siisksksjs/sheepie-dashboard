@@ -199,17 +199,21 @@ export function createInsightsClient(
     }
   }
 
+  /** Shopee leaves out listings, options and prices that no longer exist, so those are simply unknown. */
   async function readDiscountPrices(discountId: number): Promise<Discount["prices"]> {
     const prices: Discount["prices"] = []
+    const add = (itemId: number, modelId: number, promotionPrice: unknown) => {
+      const price = Math.round(num(promotionPrice))
+      if (price > 0) prices.push({ itemId, modelId, price })
+    }
     for (let page = 1; ; page++) {
       const answer = await readObject("discount/get_discount", { discount_id: discountId, page_no: page, page_size: PAGE_SIZE })
-      for (const item of rows(answer.item_list, "discounted listings")) {
+      const none = answer.item_list === undefined && answer.more === false
+      for (const item of none ? [] : rows(answer.item_list, "discounted listings")) {
         const itemId = num(item.item_id)
         const models = Array.isArray(item.model_list) ? (item.model_list as Raw[]) : []
-        if (models.length === 0) prices.push({ itemId, modelId: 0, price: Math.round(num(item.item_promotion_price)) })
-        for (const model of models) {
-          prices.push({ itemId, modelId: num(model.model_id), price: Math.round(num(model.model_promotion_price)) })
-        }
+        if (models.length === 0) add(itemId, 0, item.item_promotion_price)
+        for (const model of models) add(itemId, num(model.model_id), model.model_promotion_price)
       }
       if (!answer.more) return prices
     }
@@ -327,10 +331,11 @@ export function createInsightsClient(
       return prices
     },
 
-    /** Running discounts, and those that ended after `since`. */
+    /** Scheduled and running discounts, and those that ended after `since`. */
     async listDiscounts(since: Date): Promise<Discount[]> {
-      const discounts: Discount[] = []
-      for (const status of ["ongoing", "expired"]) {
+      // By ID, and in this order: one that starts or ends meanwhile is seen twice, never missed.
+      const discounts = new Map<number, Discount>()
+      for (const status of ["upcoming", "ongoing", "expired"]) {
         for (let page = 1; ; page++) {
           const answer = await readObject("discount/get_discount_list", {
             discount_status: status,
@@ -343,7 +348,7 @@ export function createInsightsClient(
             const discountId = num(raw.discount_id)
             const endAt = new Date(num(raw.end_time) * 1000)
             if (status === "expired" && endAt <= since) continue
-            discounts.push({
+            discounts.set(discountId, {
               discountId,
               name: text(raw.discount_name),
               startAt: new Date(num(raw.start_time) * 1000),
@@ -354,7 +359,7 @@ export function createInsightsClient(
           if (!answer.more) break
         }
       }
-      return discounts
+      return [...discounts.values()]
     },
 
     async getReviewPage(cursor: string): Promise<{ reviews: Review[]; nextCursor: string | null }> {

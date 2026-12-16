@@ -237,13 +237,22 @@ describe("offers", () => {
   it("saves prices with running discounts and those that ended in the last 14 days", async () => {
     const { error, data, calls } = await run(part("offers"))
     expect(error).toBeNull()
-    expect(data.offers).toMatchObject({ readAt: NOW, prices: [{ itemId: 10, modelId: 1 }], discounts: [] })
+    expect(data.modelPrices).toMatchObject({ readAt: NOW, rows: [{ itemId: 10, modelId: 1 }] })
+    expect(data.discounts).toEqual({ readAt: NOW, rows: [] })
     expect(calls.find((c) => c.method === "listDiscounts")?.args).toEqual([new Date("2026-11-30T22:30:00Z")])
   })
 
   it("fails without saving when Shopee sends no prices", async () => {
     const { error, data } = await run(part("offers"), { client: fakeClient({ listModelPrices: async () => [] }) })
     expect(error?.message).toBe("Shopee sent no prices")
-    expect(data.offers).toBeNull()
+    expect(data.modelPrices).toBeNull()
+  })
+
+  it("keeps the prices when the discounts cannot be read, and still fails", async () => {
+    const client = fakeClient({ listDiscounts: async () => Promise.reject(new Error("discounts are down")) })
+    const { error, data } = await run(part("offers"), { client })
+    expect(error?.message).toBe("discounts are down")
+    expect(data.modelPrices?.rows).toHaveLength(1)
+    expect(data.discounts).toBeNull()
   })
 })

@@ -18,8 +18,9 @@ export interface InsightsStore {
   /** Synced Shopee orders with no buyer row yet, oldest first. */
   ordersWithoutBuyer(limit: number): Promise<{ id: string; orderSn: string }[]>
   saveBuyers(rows: { orderId: string; buyerKey: string | null }[]): Promise<void>
-  /** Keeps only this reading: rows it does not have are dropped. */
-  saveOffers(readAt: Date, prices: ModelPrice[], discounts: Discount[]): Promise<void>
+  /** These two keep only this reading: rows it does not have are dropped. */
+  saveModelPrices(readAt: Date, rows: ModelPrice[]): Promise<void>
+  saveDiscounts(readAt: Date, rows: Discount[]): Promise<void>
   /** Listings that were live at the latest reading. */
   liveListingIds(): Promise<number[]>
   startRun(job: string, part: string, runDate: string): Promise<number>
@@ -54,6 +55,10 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
       const { error } = await supabase.from(table).upsert(rows.slice(i, i + CHUNK), { onConflict })
       if (error) fail(`save ${table}`, error)
     }
+  }
+  async function dropOlder(table: string, readAt: string): Promise<void> {
+    const { error } = await supabase.from(table).delete().lt("read_at", readAt)
+    if (error) fail(`drop older ${table}`, error)
   }
 
   return {
@@ -154,11 +159,11 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
     saveBuyers: (rows) =>
       upsert("shopee_order_buyers", rows.map((row) => ({ order_id: row.orderId, buyer_key: row.buyerKey })), "order_id"),
 
-    async saveOffers(readAt, prices, discounts) {
+    async saveModelPrices(readAt, rows) {
       const read_at = readAt.toISOString()
       await upsert(
         "shopee_model_prices",
-        prices.map((row) => ({
+        rows.map((row) => ({
           item_id: row.itemId,
           model_id: row.modelId,
           original_price: row.originalPrice,
@@ -168,9 +173,14 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
         })),
         "item_id,model_id"
       )
+      await dropOlder("shopee_model_prices", read_at)
+    },
+
+    async saveDiscounts(readAt, rows) {
+      const read_at = readAt.toISOString()
       await upsert(
         "shopee_discounts",
-        discounts.map((row) => ({
+        rows.map((row) => ({
           discount_id: row.discountId,
           name: row.name,
           start_at: row.startAt.toISOString(),
@@ -180,10 +190,7 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
         })),
         "discount_id"
       )
-      for (const table of ["shopee_model_prices", "shopee_discounts"]) {
-        const { error } = await supabase.from(table).delete().lt("read_at", read_at)
-        if (error) fail(`drop older ${table}`, error)
-      }
+      await dropOlder("shopee_discounts", read_at)
     },
 
     async liveListingIds() {

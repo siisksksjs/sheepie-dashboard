@@ -97,14 +97,19 @@ it.skipIf(!envFile)(
     await dailyParts.find(({ name }) => name === "offers")!.run({
       client, store, now: () => new Date(), timeLeft: () => true, buyerSecret: undefined, progress: () => {},
     })
-    const { prices, discounts } = data.offers!
+    const { readAt, rows: prices } = data.modelPrices!
+    const discounts = data.discounts!.rows
     console.table(prices)
     console.table(discounts.map(({ name, endAt, prices: covered }) => ({ name, endAt: endAt.toISOString(), options: covered.length })))
     console.log("seconds:", Math.round((Date.now() - startedAt) / 1000))
     const live = (await client.listListings()).filter((listing) => listing.status === "NORMAL").map((listing) => listing.itemId)
     expect(new Set(prices.map((price) => price.itemId))).toEqual(new Set(live))
     expect(discounts.flatMap((discount) => discount.prices).filter((price) => !(price.price > 0))).toEqual([])
-    if (process.env.LIVE_OFFERS_FILE) writeFileSync(process.env.LIVE_OFFERS_FILE, JSON.stringify(data.offers))
+    // Far enough back to meet discounts whose listings or options are gone.
+    const all = await client.listDiscounts(new Date(0))
+    console.log("discounts ever:", all.length, "without known prices:", all.filter((discount) => discount.prices.length === 0).length)
+    expect(all.length).toBeGreaterThanOrEqual(discounts.length)
+    if (process.env.LIVE_OFFERS_FILE) writeFileSync(process.env.LIVE_OFFERS_FILE, JSON.stringify({ readAt, prices, discounts }))
   },
   180_000
 )

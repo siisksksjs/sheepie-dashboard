@@ -5,12 +5,12 @@ import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import type { ShopeeDiscountRow, ShopeeModelPriceRow } from "@/lib/types/database.types"
 import { addDays, jakartaDate } from "./dates"
 import { loadCampaignAdDays, loadCampaigns, loadProducts, must } from "./load"
-import { adCostPerOrder, checkOffers, modelLabel, safePrices, type OfferModel, type OfferWarning, type SafePrices } from "./offers"
+import { adCostPerOrder, checkOffers, modelLabel, priceRisk, safePrices, type OfferModel, type OfferWarning, type SafePrices } from "./offers"
 import { PRODUCT_ROWS, rowForSku } from "./products"
 
 const AD_WINDOW_DAYS = 28
 
-export type OfferPrice = { key: string; label: string; price: number; safe: SafePrices }
+export type OfferPrice = { key: string; label: string; price: number; safe: SafePrices; risk: ReturnType<typeof priceRisk> }
 
 export type Offers = {
   /** Each product and pack on sale, at its lowest price when several listings sell it. */
@@ -48,14 +48,17 @@ async function loadAdCosts(supabase: SupabaseClient, now: Date): Promise<(itemId
   }
 }
 
-/** A kit costs what its parts cost now. Its own saved cost is only a fallback: nobody updates it when a part changes. */
+/**
+ * A kit costs what its parts cost now: nobody updates its own saved cost when
+ * a part changes. With a part that has no cost, the kit's cost is unknown too.
+ */
 function withKitCosts(saved: ReadonlyMap<string, number | null>, parts: KitPartRow[]): Map<string, number | null> {
   const costs = new Map(saved)
   for (const kit of new Set(parts.map((part) => part.bundle_sku))) {
     const prices = parts
       .filter((part) => part.bundle_sku === kit)
       .map((part) => Number(saved.get(part.component_sku) ?? 0) * Number(part.quantity))
-    if (prices.every((price) => price > 0)) costs.set(kit, prices.reduce((sum, price) => sum + price, 0))
+    costs.set(kit, prices.every((price) => price > 0) ? prices.reduce((sum, price) => sum + price, 0) : null)
   }
   return costs
 }
@@ -63,9 +66,13 @@ function withKitCosts(saved: ReadonlyMap<string, number | null>, parts: KitPartR
 function toPriceList(models: OfferModel[], bundleSkus: ReadonlySet<string>): OfferPrice[] {
   const lowest = new Map<string, OfferModel>()
   const withAds = new Map<string, number>()
+  const risks = new Map<string, OfferPrice["risk"]>()
   for (const model of models) {
     const key = `${model.sku}:${model.packs}`
     if (model.price < (lowest.get(key)?.price ?? Infinity)) lowest.set(key, model)
+    // Judged per listing: the cheapest one may not be the one that pays for ads.
+    const risk = priceRisk(model)
+    if (risk && risks.get(key) !== "always") risks.set(key, risk)
     // A listing without ads of its own does not make the product cheaper to advertise.
     if (model.safe.withAds !== null) withAds.set(key, Math.max(withAds.get(key) ?? 0, model.safe.withAds))
   }
@@ -77,6 +84,7 @@ function toPriceList(models: OfferModel[], bundleSkus: ReadonlySet<string>): Off
       label: modelLabel(model),
       price: model.price,
       safe: { withAds: withAds.get(key) ?? null, asExtra: model.safe.asExtra },
+      risk: risks.get(key) ?? null,
     }))
 }
 
@@ -104,7 +112,12 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
 
   const costs = withKitCosts(savedCosts, kitParts)
   const linked = new Map(mapRows.map((row) => [`${Number(row.item_id)}:${Number(row.model_id)}`, row]))
-  const onSale = priceRows.filter((row) => Number(row.stock) > 0)
+  // A save that was cut off can leave rows of an older reading behind.
+  const readAt = priceRows.reduce<string | null>(
+    (newest, { read_at }) => (newest === null || Date.parse(read_at) > Date.parse(newest) ? read_at : newest),
+    null
+  )
+  const onSale = priceRows.filter((row) => row.read_at === readAt && Number(row.stock) > 0)
   const models = onSale.flatMap((row): OfferModel[] => {
     const itemId = Number(row.item_id)
     const modelId = Number(row.model_id)
@@ -119,6 +132,11 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
         sku,
         name: names.get(sku) ?? sku,
         isKit: bundleSkus.has(sku),
+        parts: bundleSkus.has(sku)
+          ? kitParts
+              .filter((part) => part.bundle_sku === sku)
+              .map((part) => ({ sku: part.component_sku, name: names.get(part.component_sku) ?? part.component_sku }))
+          : [{ sku, name: names.get(sku) ?? sku }],
         packs,
         price: Number(row.current_price),
         stock: Number(row.stock),
@@ -131,11 +149,11 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
     prices: toPriceList(models, bundleSkus),
     warnings: checkOffers({
       models,
-      discounts: discountRows.map((row) => ({ id: Number(row.discount_id), name: row.name, endAt: row.end_at, prices: row.prices })),
+      discounts: discountRows.map((row) => ({ id: Number(row.discount_id), name: row.name, startAt: row.start_at, endAt: row.end_at, prices: row.prices })),
       stockBySku: new Map(stockRows.map((row) => [row.sku, Number(row.current_stock)])),
       now,
     }),
     unlinked: onSale.length - models.length,
-    readAt: priceRows[0]?.read_at ?? null,
+    readAt,
   }
 }

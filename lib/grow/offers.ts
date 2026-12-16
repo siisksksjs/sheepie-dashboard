@@ -11,8 +11,11 @@ const PRICE_STEP = 1_000
 const MIN_AD_ORDERS = 10
 const ENDING_SOON_MS = 3 * 86_400_000
 const ENDED_NEWS_MS = 14 * 86_400_000
-const WEEK_HOURS = 7 * 24
-const SOLD_OUT_QUIET_HOURS = 3 * 24
+/** A replacement may start this long after the old discount ends. */
+const HANDOVER_MS = 3_600_000
+// A little short of 7 and 3 days: the email does not go out at the exact same second every morning.
+const WEEK_HOURS = 7 * 24 - 6
+const SOLD_OUT_QUIET_HOURS = 3 * 24 - 6
 
 /** The lowest prices that do not lose money. Null when a cost is unknown. */
 export type SafePrices = {
@@ -29,6 +32,8 @@ export type OfferModel = {
   sku: string
   name: string
   isKit: boolean
+  /** The stocked products in it: itself, or what a kit is made of. */
+  parts: { sku: string; name: string }[]
   packs: number
   price: number
   /** What Shopee still offers for sale. */
@@ -39,6 +44,7 @@ export type OfferModel = {
 export type OfferDiscount = {
   id: number
   name: string
+  startAt: string
   endAt: string
   prices: { itemId: number; modelId: number; price: number }[]
 }
@@ -90,18 +96,25 @@ function packWarnings(models: OfferModel[]): OfferWarning[] {
     })
 }
 
+/** Whether every order at this price can lose money, or only one that came from an ad. */
+export function priceRisk({ price, safe }: Pick<OfferModel, "price" | "safe">): "always" | "ads" | null {
+  if (safe.asExtra !== null && price < safe.asExtra) return "always"
+  return safe.withAds !== null && price < safe.withAds ? "ads" : null
+}
+
 function priceWarnings(models: OfferModel[]): OfferWarning[] {
   return models.flatMap((model): OfferWarning[] => {
-    const { withAds, asExtra } = model.safe
-    const always = asExtra !== null && model.price < asExtra
-    if (!always && (withAds === null || model.price >= withAds)) return []
-    const limit = always
-      ? `Below ${formatCurrency(asExtra)}, every order can lose money.`
-      : `Below ${formatCurrency(withAds!)}, an order that came from an ad can lose money.`
+    const risk = priceRisk(model)
+    if (!risk) return []
+    const limit =
+      risk === "always"
+        ? `Below ${formatCurrency(model.safe.asExtra!)}, every order can lose money.`
+        : `Below ${formatCurrency(model.safe.withAds!)}, an order that came from an ad can lose money.`
     return [
       {
         kind: "below_safe",
-        key: `below_safe:${model.itemId}:${model.modelId}`,
+        // With the price in it, a further drop is news straight away.
+        key: `below_safe:${model.itemId}:${model.modelId}:${model.price}`,
         quietHours: WEEK_HOURS,
         text: `${modelLabel(model)} sells for ${formatCurrency(model.price)}. ${limit}`,
       },
@@ -110,15 +123,20 @@ function priceWarnings(models: OfferModel[]): OfferWarning[] {
 }
 
 function soldOutWarnings(models: OfferModel[], stockBySku: ReadonlyMap<string, number>): OfferWarning[] {
-  const names = new Map(models.filter((model) => !model.isKit).map((model) => [model.sku, model.name]))
-  return [...names]
+  const products = new Map(models.flatMap((model) => model.parts).map((part) => [part.sku, part.name]))
+  return [...products]
     .filter(([sku]) => (stockBySku.get(sku) ?? 1) <= 0)
-    .map(([sku, name]) => ({
-      kind: "sold_out",
-      key: `sold_out:${sku}`,
-      quietHours: SOLD_OUT_QUIET_HOURS,
-      text: `${name}: the dashboard counts none left, but Shopee still sells it. Set its stock to 0 in Shopee.`,
-    }))
+    .map(([sku, name]) => {
+      const selling = models.filter((model) => model.parts.some((part) => part.sku === sku))
+      const kits = [...new Set(selling.filter((model) => model.isKit).map((model) => model.name))].join(", ")
+      const where = kits && (selling.some((model) => !model.isKit) ? `, also in ${kits}` : ` in ${kits}`)
+      return {
+        kind: "sold_out",
+        key: `sold_out:${sku}`,
+        quietHours: SOLD_OUT_QUIET_HOURS,
+        text: `${name}: the dashboard counts none left, but Shopee still sells it${where}. Set that stock to 0 in Shopee.`,
+      }
+    })
 }
 
 function discountWarnings(models: OfferModel[], discounts: OfferDiscount[], now: Date): OfferWarning[] {
@@ -129,10 +147,17 @@ function discountWarnings(models: OfferModel[], discounts: OfferDiscount[], now:
       return model ? [{ model, price }] : []
     })
     if (covered.length === 0) return []
-    const left = Date.parse(discount.endAt) - now.getTime()
+    const end = Date.parse(discount.endAt)
+    const left = end - now.getTime()
     const base = { key: `${discount.id}:${discount.endAt}`, quietHours: null }
     if (left > 0) {
-      if (left > ENDING_SOON_MS) return []
+      if (left > ENDING_SOON_MS || Date.parse(discount.startAt) > now.getTime()) return []
+      const takesOver = discounts.filter(
+        (next) => next.id !== discount.id && Date.parse(next.startAt) <= end + HANDOVER_MS && Date.parse(next.endAt) > end
+      )
+      const isKept = ({ model }: { model: OfferModel }) =>
+        takesOver.some((next) => next.prices.some((row) => row.itemId === model.itemId && row.modelId === model.modelId))
+      if (covered.every(isKept)) return []
       return [
         {
           ...base,

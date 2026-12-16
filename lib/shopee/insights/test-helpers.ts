@@ -69,7 +69,8 @@ export function fakeStore(options: { orders?: { id: string; orderSn: string }[] 
     reviews: new Map<number, Review>(),
     keywords: new Map<string, unknown>(),
     buyers: new Map<string, string | null>(),
-    offers: null as { readAt: Date; prices: ModelPrice[]; discounts: Discount[] } | null,
+    modelPrices: null as { readAt: Date; rows: ModelPrice[] } | null,
+    discounts: null as { readAt: Date; rows: Discount[] } | null,
     runs: [] as FakeRun[],
   }
   const store: InsightsStore = {
@@ -86,7 +87,8 @@ export function fakeStore(options: { orders?: { id: string; orderSn: string }[] 
     saveKeywords: async (week, itemId, rows) => rows.forEach((row) => data.keywords.set(`${itemId}:${row.keyword}:${week}`, row)),
     ordersWithoutBuyer: async (limit) => (options.orders ?? []).filter((o) => !data.buyers.has(o.id)).slice(0, limit),
     saveBuyers: async (rows) => rows.forEach((row) => data.buyers.set(row.orderId, row.buyerKey)),
-    saveOffers: async (readAt, prices, discounts) => void (data.offers = { readAt, prices, discounts }),
+    saveModelPrices: async (readAt, rows) => void (data.modelPrices = { readAt, rows }),
+    saveDiscounts: async (readAt, rows) => void (data.discounts = { readAt, rows }),
     liveListingIds: async () => [10, 20],
     startRun: async (job, part, runDate) => data.runs.push({ id: data.runs.length + 1, job, part, runDate, status: "running" }),
     finishRun: async (id, result) => void Object.assign(data.runs[id - 1], result),

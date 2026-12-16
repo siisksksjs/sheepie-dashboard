@@ -52,13 +52,13 @@ describe("loadOffers", () => {
     expect(readAt).toBe(READ_AT)
     expect(warnings).toEqual([])
     expect(prices).toEqual([
-      { key: "Cervi-002:1", label: "CerviCloud Case", price: 250_000, safe: { withAds: null, asExtra: null } },
+      { key: "Cervi-002:1", label: "CerviCloud Case", price: 250_000, safe: { withAds: null, asExtra: null }, risk: null },
       // (64,308 + 45,337) / 0.72 and 64,308 / 0.72
-      { key: "Lumi-001:1", label: "LumiCloud Eyemask Blue", price: 218_000, safe: { withAds: 153_000, asExtra: 90_000 } },
+      { key: "Lumi-001:1", label: "LumiCloud Eyemask Blue", price: 218_000, safe: { withAds: 153_000, asExtra: 90_000 }, risk: null },
       // One order pays for one ad, however many are in the pack.
-      { key: "Lumi-001:2", label: "LumiCloud Eyemask Blue, pack of 2", price: 426_000, safe: { withAds: 242_000, asExtra: 179_000 } },
+      { key: "Lumi-001:2", label: "LumiCloud Eyemask Blue, pack of 2", price: 426_000, safe: { withAds: 242_000, asExtra: 179_000 }, risk: null },
       // Sold in two listings: the lowest price counts, with the ads of the listing that has them.
-      { key: "Kit:1", label: "Silence & Darkness Kit", price: 299_000, safe: { withAds: 177_000, asExtra: 114_000 } },
+      { key: "Kit:1", label: "Silence & Darkness Kit", price: 299_000, safe: { withAds: 177_000, asExtra: 114_000 }, risk: null },
     ])
   })
 
@@ -75,14 +75,40 @@ describe("loadOffers", () => {
       (await load({ bundle_compositions })).prices.find(({ key }) => key === "Kit:1")?.safe.asExtra
     // 3 x 64,308 / 0.72
     expect(await kit(parts(2))).toBe(268_000)
-    // A part without a cost: the saved cost is the best there is.
-    expect(await kit([...parts(2), { bundle_sku: "Kit", component_sku: "Cervi-002", quantity: 1 }])).toBe(114_000)
+    // A part without a cost: the old saved cost would look safe when it is not.
+    expect(await kit([...parts(2), { bundle_sku: "Kit", component_sku: "Cervi-002", quantity: 1 }])).toBeNull()
   })
 
   it("leaves out options Shopee has no stock of", async () => {
     const { prices, unlinked } = await load({ shopee_model_prices: [price(10, 1, 218_000), price(10, 2, 426_000, 0), price(99, 9, 1, 0)] })
     expect(prices.map(({ key }) => key)).toEqual(["Lumi-001:1"])
     expect(unlinked).toBe(0)
+  })
+
+  it("flags a row only for a listing that really sells too low", async () => {
+    // The listing without ads is cheaper, but only the other one pays for ads.
+    const risk = async (withAds: number, withoutAds: number) =>
+      (await load({ shopee_model_prices: [price(10, 3, withAds), price(20, 0, withoutAds)] })).prices[0].risk
+    expect(await risk(306_000, 150_000)).toBeNull()
+    expect(await risk(170_000, 160_000)).toBe("ads")
+    expect(await risk(306_000, 100_000)).toBe("always")
+  })
+
+  it("ignores prices left over from an older reading", async () => {
+    const { prices, readAt } = await load({
+      shopee_model_prices: [{ ...price(10, 1, 1_000), read_at: "2026-12-10T22:31:00Z" }, price(10, 2, 426_000)],
+    })
+    expect(prices.map(({ key }) => key)).toEqual(["Lumi-001:2"])
+    expect(readAt).toBe(READ_AT)
+  })
+
+  it("warns when a part of a kit on sale has run out", async () => {
+    const { warnings } = await load({
+      shopee_model_prices: [price(20, 0, 299_000)],
+      bundle_compositions: [{ bundle_sku: "Kit", component_sku: "Lumi-001", quantity: 1 }],
+      stock_on_hand: [{ sku: "Lumi-001", current_stock: 0 }, { sku: "Kit", current_stock: 0 }],
+    })
+    expect(warnings.map(({ key }) => key)).toEqual(["sold_out:Lumi-001"])
   })
 
   it("passes stock and discounts to the checks", async () => {

@@ -31,26 +31,37 @@ const discount = {
   prices: [{ itemId: 10, modelId: 1, price: 218_000 }],
 }
 
-describe("saveOffers", () => {
-  it("keeps only the latest reading, dropping the rest after everything is saved", async () => {
+describe("the latest reading of prices and discounts", () => {
+  const read_at = "2026-12-15T22:31:00.000Z"
+
+  it("replaces the prices, dropping older ones after the new ones are saved", async () => {
     const { log, store } = recorder()
-    await store.saveOffers(READ_AT, [price], [discount])
-    const read_at = "2026-12-15T22:31:00.000Z"
+    await store.saveModelPrices(READ_AT, [price])
     expect(log).toEqual([
       ["save", "shopee_model_prices", [{ item_id: 10, model_id: 1, original_price: 289_000, current_price: 218_000, stock: 46, read_at }], { onConflict: "item_id,model_id" }],
+      ["drop older", "shopee_model_prices", "read_at", read_at],
+    ])
+  })
+
+  it("replaces the discounts, also when there are none left", async () => {
+    const { log, store } = recorder()
+    await store.saveDiscounts(READ_AT, [discount])
+    expect(log).toEqual([
       [
         "save", "shopee_discounts",
         [{ discount_id: 5, name: "promo", start_at: "2026-12-01T00:00:00.000Z", end_at: "2026-12-20T00:00:00.000Z", prices: discount.prices, read_at }],
         { onConflict: "discount_id" },
       ],
-      ["drop older", "shopee_model_prices", "read_at", read_at],
       ["drop older", "shopee_discounts", "read_at", read_at],
     ])
+    log.length = 0
+    await store.saveDiscounts(READ_AT, [])
+    expect(log).toEqual([["drop older", "shopee_discounts", "read_at", read_at]])
   })
 
   it("drops nothing when a save fails", async () => {
     const { log, store } = recorder("shopee_discounts")
-    await expect(store.saveOffers(READ_AT, [price], [discount])).rejects.toThrow("down")
-    expect(log.filter((entry) => (entry as string[])[0] === "drop older")).toEqual([])
+    await expect(store.saveDiscounts(READ_AT, [discount])).rejects.toThrow("down")
+    expect(log).toHaveLength(1)
   })
 })

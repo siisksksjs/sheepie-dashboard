@@ -317,9 +317,10 @@ describe("discounts", () => {
   const SINCE = new Date("2026-12-01T00:00:00Z")
   const at = (iso: string) => Date.parse(iso) / 1000
 
-  it("reads running ones and those that ended since, with their prices", async () => {
+  it("reads scheduled and running ones and those that ended since, with their prices", async () => {
     const { calls, client } = setup((name, params) => {
       if (name === "discount/get_discount_list") {
+        if (params.discount_status === "upcoming") return { response: { more: false } }
         if (params.discount_status === "ongoing") {
           return {
             response: {
@@ -344,6 +345,36 @@ describe("discounts", () => {
       { discountId: 3, name: "12.12", startAt: new Date(1000), endAt: new Date("2026-12-13T00:00:00Z"), prices: [{ itemId: 20, modelId: 0, price: 50000 }] },
     ])
     expect(calls.filter((c) => c.name === "discount/get_discount").map((c) => c.params.discount_id)).toEqual([1, 1, 3])
+    expect([...new Set(calls.filter((c) => c.name === "discount/get_discount_list").map((c) => c.params.discount_status))]).toEqual([
+      "upcoming", "ongoing", "expired",
+    ])
+  })
+
+  // All seen on the real shop, for discounts whose listings or options are gone.
+  it.each([
+    ["no listings", { more: false }, []],
+    ["a listing without its options", { more: false, item_list: [{ item_id: 10, item_promotion_price: 0 }] }, []],
+    [
+      "an option without its price",
+      { more: false, item_list: [{ item_id: 10, model_list: [{ model_id: 1 }, { model_id: 2, model_promotion_price: 5000 }] }] },
+      [{ itemId: 10, modelId: 2, price: 5000 }],
+    ],
+  ])("leaves out what it does not know when a discount comes with %s", async (_what, detail, prices) => {
+    const { client } = setup((name, params) => {
+      if (name === "discount/get_discount") return { response: detail }
+      if (params.discount_status !== "expired") return { response: { more: false } }
+      return { response: { discount_list: [{ discount_id: 2, discount_name: "old", start_time: 1, end_time: at("2026-12-13T00:00:00Z") }], more: false } }
+    })
+    expect((await client.listDiscounts(SINCE)).map((discount) => discount.prices)).toEqual([prices])
+  })
+
+  it("keeps a discount once when it starts or ends while being read", async () => {
+    const { client } = setup((name) =>
+      name === "discount/get_discount"
+        ? { response: { item_list: [], more: false } }
+        : { response: { discount_list: [{ discount_id: 7, discount_name: "x", start_time: 1, end_time: at("2026-12-20T00:00:00Z") }], more: false } }
+    )
+    expect(await client.listDiscounts(SINCE)).toHaveLength(1)
   })
 
   it("accepts an answer without a list only when Shopee says there is no more", async () => {

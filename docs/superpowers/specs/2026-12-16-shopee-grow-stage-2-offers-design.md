@@ -10,10 +10,10 @@ Most buyers take one item. Offers can raise that, but each one can also lose mon
 
 **A. Daily offer check (reads only).** A warning on the page and in the 08:00 email when:
 
-- a discount ends within 3 days, or ended in the last 14 days and prices went up
+- a discount ends within 3 days with no scheduled one to take over, or ended in the last 14 days and prices went up
 - a pack costs more than the same number of singles
 - a price is below the safe limit
-- the dashboard counts none left and Shopee still sells it
+- the dashboard counts none left and Shopee still sells it, on its own or in a kit
 
 **B. Loss guard.** The lowest safe price for every option on sale: product cost, plus ad cost, divided by what is left after Shopee's fee. The fee is counted at 28%, which covers about 95% of synced orders (the middle order pays 23%). Two prices: with ad cost, and as an extra in an order whose ad is already paid for. Rounded up to Rp1,000. A kit costs what its parts cost now, because the saved kit costs were out of date. Packaging is not included.
 
@@ -41,7 +41,7 @@ Vouchers, bundle deals, gifts, flash sales and stock changes. A and B never chan
 1. `lib/grow/offers.ts`: `safePrices(cost, adCost)` and `checkOffers(...)`, pure and tested.
 2. `lib/shopee/insights/client.ts`: `listModelPrices()` and `listDiscounts(since)`; three more `get_` endpoints on the allowed list.
 3. Migration `20261216000100_add_shopee_offers.sql`: `shopee_model_prices` and `shopee_discounts`, the latest reading only.
-4. Daily part `offers`, stored with `saveOffers(readAt, models, discounts)`, which drops rows the latest reading no longer has.
+4. Daily part `offers`, stored with `saveModelPrices` and `saveDiscounts`, which drop rows the latest reading no longer has. Prices are saved first, so a discount problem never hides a price problem.
 5. `lib/grow/offers-query.ts`: `loadOffers(supabase, now)`, used by the Offers tab and the morning email.
 6. Offers tab and email section.
 7. Read-only check on the real shop, full tests, one fresh review. Then Tim's yes for the tables, then for the push.

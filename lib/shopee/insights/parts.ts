@@ -124,8 +124,10 @@ const offers: Part = async ({ client, store, now }) => {
   const readAt = now()
   const prices = await client.listModelPrices()
   if (prices.length === 0) throw new Error("Shopee sent no prices")
+  // Saved first, so that a problem with the discounts does not cost the price checks.
+  await store.saveModelPrices(readAt, prices)
   const since = new Date(readAt.getTime() - ENDED_DISCOUNT_DAYS * 86_400_000)
-  await store.saveOffers(readAt, prices, await client.listDiscounts(since))
+  await store.saveDiscounts(readAt, await client.listDiscounts(since))
 }
 
 export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers" | "offers"; run: Part }[] = [
