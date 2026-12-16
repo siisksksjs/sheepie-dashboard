@@ -1,6 +1,9 @@
 import type { OfferPrice } from "@/lib/grow/offers-query"
 import type { getOffersTab } from "@/lib/grow/queries"
+import { formatPercent } from "@/lib/grow/format"
 import { formatCurrency } from "@/lib/utils"
+import { CostSettings } from "./cost-settings"
+import { ExtrasSection } from "./extras-section"
 import { DataNote, Empty, GrowSection, Warning } from "./data-note"
 import { Tag } from "./tag"
 
@@ -36,7 +39,10 @@ function SafePrice({ offer }: { offer: OfferPrice }) {
   )
 }
 
-export function OffersTab({ prices, warnings, unlinked, readAt, freshness }: Awaited<ReturnType<typeof getOffersTab>>) {
+export function OffersTab({
+  prices, warnings, unlinked, readAt, freshness, extrasFreshness, extras, settings,
+}: Awaited<ReturnType<typeof getOffersTab>>) {
+  const { feeRate, packagingCost } = settings
   return (
     <div className="space-y-4">
       <GrowSection
@@ -56,10 +62,20 @@ export function OffersTab({ prices, warnings, unlinked, readAt, freshness }: Awa
           </ul>
         )}
       </GrowSection>
+      {readAt !== null && <ExtrasSection {...extras} freshness={extrasFreshness} />}
       {readAt !== null && (
         <GrowSection
           title="Lowest safe prices"
-          note="Below these you can lose money. They cover product cost and a Shopee fee of 28%, which is more than most orders pay. An ad order also covers the ads that brought it. An extra is added to an order that already paid for its ads. Packaging is not included. A dash means a cost is missing, or ads brought fewer than 10 orders in 28 days."
+          note={
+            <>
+              Below these you can lose money. They cover product cost and a Shopee fee of {formatPercent(feeRate)}. An ad order also
+              covers the ads that brought it{packagingCost > 0 && <> and {formatCurrency(packagingCost)} of packaging</>}. An extra is
+              added to an order that already paid for {packagingCost > 0 ? "both" : "its ads"}.
+              {packagingCost === 0 && " Packaging is not included."} A dash means a cost is missing, or ads brought fewer than 10
+              orders in 28 days.
+            </>
+          }
+          aside={<CostSettings {...settings} />}
         >
           {unlinked > 0 && (
             <div className="mb-4">

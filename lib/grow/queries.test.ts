@@ -392,13 +392,18 @@ describe("getOffersTab", () => {
           bundle_compositions: [],
           grow_settings: [],
           stock_on_hand: [{ sku: "Lumi-001", current_stock: 0 }],
+          shopee_extras_offers: [],
+          shopee_extras_log: [],
+          shopee_extras_sales: [],
           shopee_insight_runs: [
             { id: 1, part: "offers", status: "ok", message: null, started_at: "2026-12-14T22:31:00Z", finished_at: "2026-12-14T22:31:20Z" },
           ],
         })
       )
     )
-    const { prices, warnings, freshness } = await getOffersTab(NOW)
+    const { prices, warnings, freshness, extras, extrasFreshness } = await getOffersTab(NOW)
+    expect(extras.catalog.listings).toHaveLength(1)
+    expect(extrasFreshness).toEqual({ lastOk: null, lastFailed: null })
     expect(prices).toHaveLength(1)
     expect(warnings.map(({ kind }) => kind)).toEqual(["sold_out"])
     expect(freshness).toEqual({ lastOk: "2026-12-14T22:31:20Z", lastFailed: null })

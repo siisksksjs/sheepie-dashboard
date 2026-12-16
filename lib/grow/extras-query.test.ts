@@ -46,7 +46,7 @@ describe("loadExtras", () => {
       { itemId: 10, label: "CerviCloud pillow", price: 838_000 },
       { itemId: 20, label: "LumiCloud eye mask", price: 218_000 },
       { itemId: 21, label: "LumiCloud eye mask (Sheepie LumiCloud Second Listing)", price: 220_000 },
-      { itemId: 40, label: "Sheepie Silence Kit Hemat", price: null },
+      { itemId: 40, label: "Silence Kit", price: null },
     ])
     expect(catalog.options.find((option) => option.modelId === 2)).toEqual({
       itemId: 20, modelId: 2, label: "LumiCloud Apricot", listing: "LumiCloud eye mask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, counted: 153,

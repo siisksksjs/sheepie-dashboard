@@ -23,6 +23,7 @@ import {
   must,
   type DatedOrder,
 } from "./load"
+import { loadExtras, type Extras } from "./extras-query"
 import { loadOffers, type Offers } from "./offers-query"
 import { balanceRunway } from "./pace"
 import { PRODUCT_ROWS, rowForSku, rowLabel, type ProductRowKey } from "./products"
@@ -294,10 +295,17 @@ export async function getAdsTab(now: Date): Promise<{
   }
 }
 
-export async function getOffersTab(now: Date): Promise<Offers & { freshness: Freshness }> {
+export async function getOffersTab(
+  now: Date
+): Promise<Offers & { extras: Extras; freshness: Freshness; extrasFreshness: Freshness }> {
   const supabase = await createClient()
-  const [offers, freshness] = await Promise.all([loadOffers(supabase, now), getFreshness(["offers"], now)])
-  return { ...offers, freshness: freshness.offers }
+  const [offers, freshness] = await Promise.all([loadOffers(supabase, now), getFreshness(["offers", "extras"], now)])
+  const extras = await loadExtras(supabase, now, offers)
+  return { ...offers, extras, freshness: freshness.offers, extrasFreshness: freshness.extras }
+}
+
+export async function getExtras(now: Date): Promise<Extras> {
+  return loadExtras(await createClient(), now)
 }
 
 export type ListingKeyword = KeywordChange & { inTitle: boolean }

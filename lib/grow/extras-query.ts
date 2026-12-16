@@ -62,6 +62,8 @@ type SaleRow = {
   orders: { status: string; channel_fees: number | null; order_line_items: { quantity: number; selling_price: number }[] | null }
 }
 
+/** More product names than this do not fit in a label. */
+const MAX_NAMES = 2
 const OPEN: OfferStatus[] = ["sending", "scheduled", "running", "unclear"]
 
 async function loadCatalog(supabase: SupabaseClient, { models, stockBySku }: Offers): Promise<ExtrasCatalog> {
@@ -79,10 +81,11 @@ async function loadCatalog(supabase: SupabaseClient, { models, stockBySku }: Off
   for (const [itemId, options] of byListing) {
     const title = titles.get(itemId) || `Listing ${itemId}`
     const row = rowForListing(options.map((option) => option.sku), new Set(options.filter((option) => option.isKit).map((option) => option.sku)))
-    // Kits and mixed listings are only told apart by their title in Shopee.
     const isPlain = row !== null && row !== "kits" && row !== "other"
-    const label = isPlain ? rowLabel(row) : title
-    labels.set(itemId, used.has(label) ? `${label} (${isPlain ? title : itemId})` : label)
+    const names = [...new Set(options.map((option) => option.name))]
+    // A listing with a mix of products is only told apart by its title in Shopee.
+    const label = isPlain ? rowLabel(row) : names.length <= MAX_NAMES ? names.join(", ") : title
+    labels.set(itemId, used.has(label) ? `${label} (${title})` : label)
     used.add(label)
   }
   return {
