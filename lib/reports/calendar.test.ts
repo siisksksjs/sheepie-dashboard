@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 
 import { DayItems, SalesCalendar } from "@/components/reports/sales-calendar"
-import { bestDay, metricText, monthCells, shortMetric, type CalendarDay } from "./calendar"
+import { bestDay, cellRupiah, metricText, monthCells, shortMetric, type CalendarDay } from "./calendar"
 
 const day = (orders: number, units: number, gmv: number, revenue: number): CalendarDay => ({
   orders, units, gmv, revenue, items: [{ sku: "Lumi-001", name: "Eye mask - Blue", quantity: units, gmv, revenue }],
@@ -24,7 +24,10 @@ describe("calendar numbers", () => {
     expect(shortMetric("units", 82)).toBe("82")
     expect(shortMetric("gmv", 19_788_000)).toBe("19,8jt")
     expect(shortMetric("revenue", 119_788_000)).toBe("120jt")
-    expect(shortMetric("gmv", 890_000)).toBe("890rb")
+    expect(shortMetric("gmv", 633_500)).toBe("634rb")
+    expect(cellRupiah(633_500)).toBe("Rp 634 rb")
+    expect(cellRupiah(16_980_000)).toBe("Rp 17 jt")
+    expect(cellRupiah(0)).toBe("Rp 0")
   })
 
   it("name the best day", () => {

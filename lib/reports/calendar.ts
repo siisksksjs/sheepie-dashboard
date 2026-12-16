@@ -35,11 +35,16 @@ export function bestDay(days: Record<string, CalendarDay>, metric: CalendarMetri
   return Object.values(days).reduce((best, day) => Math.max(best, day[metric]), 0)
 }
 
+/** A shortened amount for a calendar cell. Only amounts from 1 to 100 million keep a decimal. */
+export function cellRupiah(value: number): string {
+  const step = value >= 100_000_000 && value < 1_000_000_000 ? 1_000_000 : value >= 1_000 && value < 1_000_000 ? 1_000 : 1
+  return formatCompactRupiahAxis(Math.round(value / step) * step)
+}
+
 /** The number on its own, short enough for a phone's calendar cell: 82, 19,8jt. */
 export function shortMetric(metric: CalendarMetric, value: number): string {
   if (metric === "units" || metric === "orders") return value.toLocaleString("id-ID")
-  const rounded = value >= 100_000_000 && value < 1_000_000_000 ? Math.round(value / 1_000_000) * 1_000_000 : value
-  return formatCompactRupiahAxis(rounded).replace(/^Rp\s|\s(?=\D+$)/g, "")
+  return cellRupiah(value).replace(/^Rp\s|\s(?=\D+$)/g, "")
 }
 
 export function metricText(metric: CalendarMetric, value: number): string {

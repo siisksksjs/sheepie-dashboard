@@ -1,5 +1,4 @@
-import { heatColor, monthCells, shortMetric, type CalendarDay, type CalendarMetric } from "@/lib/reports/calendar"
-import { formatCompactRupiahAxis } from "@/lib/reports/presentation"
+import { cellRupiah, heatColor, monthCells, shortMetric, type CalendarDay, type CalendarMetric } from "@/lib/reports/calendar"
 import { cn, formatCurrency } from "@/lib/utils"
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -9,7 +8,7 @@ const NO_SALES: CalendarDay = { orders: 0, units: 0, gmv: 0, revenue: 0, items: 
 function Amount({ value }: { value: number }) {
   return (
     <>
-      <span className="@5xl:hidden">{formatCompactRupiahAxis(value)}</span>
+      <span className="@5xl:hidden">{cellRupiah(value)}</span>
       <span className="hidden @5xl:inline">{formatCurrency(value)}</span>
     </>
   )
