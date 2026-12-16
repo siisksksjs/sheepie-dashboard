@@ -115,7 +115,7 @@ export function FinancialTrendChart({
   return (
     <div>
       <ResponsiveContainer width="100%" height={380}>
-        <LineChart data={data} margin={{ top: 12, right: 24, left: 32, bottom: 8 }}>
+        <LineChart data={data} margin={{ top: 12, right: 12, left: 0, bottom: 8 }}>
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 5" vertical={false} />
           <XAxis
             dataKey={xKey}
@@ -126,7 +126,7 @@ export function FinancialTrendChart({
             tickMargin={12}
           />
           <YAxis
-            width={88}
+            width={72}
             tickFormatter={formatCompactRupiahAxis}
             axisLine={false}
             tickLine={false}
@@ -173,13 +173,17 @@ export function FinancialComparisonChart({
   categoryFormatter?: (value: string) => string
   height?: number
 }) {
+  // As wide as the longest name, up to where names wrap to leave room for the bars on a phone.
+  const longest = Math.max(0, ...data.map((row) => categoryFormatter(String(row[categoryKey] ?? "")).length))
+  const labelWidth = Math.min(132, longest * 7 + 14)
+
   return (
     <div>
       <ResponsiveContainer width="100%" height={height}>
         <BarChart
           data={data}
           layout="vertical"
-          margin={{ top: 8, right: 24, left: 16, bottom: 8 }}
+          margin={{ top: 8, right: 24, left: 0, bottom: 8 }}
           barCategoryGap="20%"
         >
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 5" horizontal={false} />
@@ -194,7 +198,7 @@ export function FinancialComparisonChart({
           <YAxis
             dataKey={categoryKey}
             type="category"
-            width={150}
+            width={labelWidth}
             tickFormatter={categoryFormatter}
             axisLine={false}
             tickLine={false}
@@ -241,7 +245,7 @@ export function UnitsTrendChart({
   return (
     <div>
       <ResponsiveContainer width="100%" height={320}>
-        <BarChart data={data} margin={{ top: 12, right: 24, left: 8, bottom: 8 }} barCategoryGap="22%">
+        <BarChart data={data} margin={{ top: 12, right: 12, left: 0, bottom: 8 }} barCategoryGap="22%">
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 5" vertical={false} />
           <XAxis
             dataKey={xKey}

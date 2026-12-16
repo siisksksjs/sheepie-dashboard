@@ -46,6 +46,19 @@ import {
   FinancialTrendChart,
   UnitsTrendChart
 } from "@/components/reports/financial-charts"
+import {
+  CalendarLegend,
+  DayItems,
+  SalesCalendar
+} from "@/components/reports/sales-calendar"
+import {
+  bestDay,
+  CALENDAR_METRICS,
+  heatColor,
+  metricText,
+  type CalendarDay,
+  type CalendarMetric
+} from "@/lib/reports/calendar"
 import { sortByGmvDescending } from "@/lib/reports/presentation"
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from "recharts"
 
@@ -69,21 +82,11 @@ const channelColors: Record<string, string> = Object.fromEntries(
   Object.entries(PLATFORMS).map(([key, value]) => [key, value.color])
 )
 
-const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-type HeatmapMetric = "units" | "orders" | "gmv" | "revenue"
-type CalendarDaySummary = {
-  orders: number
-  units: number
-  gmv: number
-  revenue: number
-  items: {
-    sku: string
-    name: string
-    quantity: number
-    gmv: number
-    revenue: number
-  }[]
-}
+const monthName = (month: number) =>
+  new Date(Date.UTC(2000, month - 1, 1)).toLocaleString("en-GB", {
+    month: "long",
+    timeZone: "UTC"
+  })
 type ChannelProductRow = {
   channel: string
   sku: string
@@ -128,7 +131,7 @@ export function ReportsClient({
   const [selectedYearlyCalendarDate, setSelectedYearlyCalendarDate] = useState<
     string | null
   >(null)
-  const [heatmapMetric, setHeatmapMetric] = useState<HeatmapMetric>("units")
+  const [heatmapMetric, setHeatmapMetric] = useState<CalendarMetric>("units")
 
   // Update URL when filters change (navigates to new page with server-side data fetch)
   const updateFilters = (
@@ -186,169 +189,32 @@ export function ReportsClient({
       : monthlyReport?.byMonth || []
   const isDailyTrend = selectedMonth && monthlyReport?.byDay?.length > 0
   const canFilterMonth = typeof selectedYear === "number"
-  const selectedMonthKey =
-    selectedYear && selectedMonth
-      ? `${selectedYear}-${String(selectedMonth).padStart(2, "0")}`
-      : null
-  const detailedByDate: Record<string, CalendarDaySummary> =
+  const calendarDays: Record<string, CalendarDay> =
     initialCalendarDetails?.byDate || {}
-  const detailedByDateEntries = Object.entries(detailedByDate)
-  const byDateMap = new Map<
-    string,
-    {
-      orders: number
-      units_sold: number
-      gmv: number
-      revenue: number
-    }
-  >(
-    detailedByDateEntries.map(([date, value]) => [
-      date,
-      {
-        orders: value.orders || 0,
-        units_sold: value.units || 0,
-        gmv: value.gmv || 0,
-        revenue: value.revenue || 0
-      }
-    ])
-  )
-  const maxDayUnits =
-    byDateMap.size > 0
-      ? Math.max(
-          ...Array.from(byDateMap.values()).map((day) => day.units_sold || 0)
-        )
-      : 0
-  const maxDayOrders =
-    byDateMap.size > 0
-      ? Math.max(
-          ...Array.from(byDateMap.values()).map((day) => day.orders || 0)
-        )
-      : 0
-  const maxDayRevenue =
-    byDateMap.size > 0
-      ? Math.max(
-          ...Array.from(byDateMap.values()).map((day) => day.revenue || 0)
-        )
-      : 0
-  const maxDayGmv =
-    byDateMap.size > 0
-      ? Math.max(...Array.from(byDateMap.values()).map((day) => day.gmv || 0))
-      : 0
-  const maxHeatmapValue =
-    heatmapMetric === "units"
-      ? maxDayUnits
-      : heatmapMetric === "orders"
-        ? maxDayOrders
-        : heatmapMetric === "gmv"
-          ? maxDayGmv
-          : maxDayRevenue
-  const calendarCells: Array<{ date: string; day: number } | null> = []
-
-  if (selectedYear && selectedMonth) {
-    const firstDayWeekIndex = new Date(
-      selectedYear,
-      selectedMonth - 1,
-      1
-    ).getDay()
-    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate()
-
-    for (let i = 0; i < firstDayWeekIndex; i += 1) {
-      calendarCells.push(null)
-    }
-
-    for (let day = 1; day <= daysInMonth; day += 1) {
-      const isoDate = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-${String(day).padStart(2, "0")}`
-      calendarCells.push({ date: isoDate, day })
-    }
-  }
-
-  const yearCalendarMonths =
+  const bestDayValue = bestDay(calendarDays, heatmapMetric)
+  const metricLabel = CALENDAR_METRICS.find(
+    (metric) => metric.key === heatmapMetric
+  )!.label
+  const yearMonths =
     selectedYear && !selectedMonth
-      ? Array.from({ length: 12 }, (_, monthIndex) => {
-          const monthNumber = monthIndex + 1
-          const monthKey = `${selectedYear}-${String(monthNumber).padStart(2, "0")}`
-          const firstDayWeekIndex = new Date(
-            selectedYear,
-            monthIndex,
-            1
-          ).getDay()
-          const daysInMonth = new Date(selectedYear, monthNumber, 0).getDate()
-          const cells: Array<{ date: string; day: number } | null> = []
+      ? Array.from({ length: 12 }, (_, index) => {
+          const month = index + 1
+          const key = `${selectedYear}-${String(month).padStart(2, "0")}`
           const summary = monthlyReport?.byMonth?.find(
-            (item) => item.month === monthKey
-          ) || {
-            month: monthKey,
-            orders: 0,
-            units_sold: 0,
-            gmv: 0,
-            revenue: 0,
-            cost: 0,
-            profit: 0
-          }
-
-          for (let i = 0; i < firstDayWeekIndex; i += 1) {
-            cells.push(null)
-          }
-
-          for (let day = 1; day <= daysInMonth; day += 1) {
-            const isoDate = `${selectedYear}-${String(monthNumber).padStart(2, "0")}-${String(day).padStart(2, "0")}`
-            cells.push({ date: isoDate, day })
-          }
-
+            (item) => item.month === key
+          ) || { orders: 0, units_sold: 0, gmv: 0, revenue: 0, profit: 0 }
           return {
-            monthNumber,
-            monthKey,
-            monthLabel: new Date(selectedYear, monthIndex).toLocaleString(
-              "default",
-              { month: "long" }
-            ),
+            month,
+            name: monthName(month),
             summary,
-            cells
+            value:
+              heatmapMetric === "units"
+                ? summary.units_sold
+                : summary[heatmapMetric]
           }
         })
       : []
-  const maxMonthUnits =
-    yearCalendarMonths.length > 0
-      ? Math.max(
-          ...yearCalendarMonths.map((month) => month.summary.units_sold || 0)
-        )
-      : 0
-  const maxMonthOrders =
-    yearCalendarMonths.length > 0
-      ? Math.max(
-          ...yearCalendarMonths.map((month) => month.summary.orders || 0)
-        )
-      : 0
-  const maxMonthRevenue =
-    yearCalendarMonths.length > 0
-      ? Math.max(
-          ...yearCalendarMonths.map((month) => month.summary.revenue || 0)
-        )
-      : 0
-  const maxMonthGmv =
-    yearCalendarMonths.length > 0
-      ? Math.max(...yearCalendarMonths.map((month) => month.summary.gmv || 0))
-      : 0
-  const maxYearMonthValue =
-    heatmapMetric === "units"
-      ? maxMonthUnits
-      : heatmapMetric === "orders"
-        ? maxMonthOrders
-        : heatmapMetric === "gmv"
-          ? maxMonthGmv
-          : maxMonthRevenue
-  const selectedYearlyMonthBlock = selectedYearlyMonth
-    ? yearCalendarMonths.find(
-        (month) => month.monthNumber === selectedYearlyMonth
-      ) || null
-    : null
-  const selectedYearlyMonthDetails = selectedYearlyMonthBlock
-    ? selectedYearlyMonthBlock.cells
-    : []
-  const selectedYearlyDayDetails = selectedYearlyCalendarDate
-    ? detailedByDate[selectedYearlyCalendarDate]
-    : null
-
+  const bestMonthValue = Math.max(0, ...yearMonths.map(({ value }) => value))
   const trendXAxisTickFormatter = (value: string) => {
     if (!isDailyTrend) return value
     return value?.split("-")?.[2] || value
@@ -362,18 +228,6 @@ export function ReportsClient({
       day: "numeric"
     })
   }
-  const selectedCalendarDetails = selectedCalendarDate
-    ? detailedByDate[selectedCalendarDate]
-    : null
-  const selectedCalendarItems = selectedCalendarDetails?.items || []
-  const selectedCalendarTotalGmv = selectedCalendarItems.reduce(
-    (sum: number, item) => sum + item.gmv,
-    0
-  )
-  const selectedCalendarTotalRevenue = selectedCalendarItems.reduce(
-    (sum: number, item) => sum + item.revenue,
-    0
-  )
   const groupedChannelProductData = (
     (channelProductReport?.data || []) as ChannelProductRow[]
   ).reduce(
@@ -669,290 +523,99 @@ export function ReportsClient({
               </p>
             </div>
           )}
-          {selectedMonth && selectedMonthKey && (
+          {selectedYear && (
             <Card>
-              <CardHeader>
+              <CardHeader className="px-4 sm:px-6">
                 <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                   <div>
                     <CardTitle>
-                      Daily Calendar View ({selectedMonthKey})
+                      {selectedMonth ? `${monthName(selectedMonth)} ` : ""}
+                      {selectedYear}
                     </CardTitle>
                     <CardDescription>
-                      Orders and units per day with heatmap intensity by
-                      selected metric
+                      {selectedMonth
+                        ? "Choose a day to see what sold."
+                        : "Choose a month to see its days."}
                     </CardDescription>
                   </div>
-                  <div className="w-full md:w-[220px]">
-                    <Label htmlFor="heatmap-metric">Heatmap Basis</Label>
+                  <div className="w-full space-y-1.5 md:w-[220px]">
+                    <Label htmlFor="calendar-metric">Color by</Label>
                     <Select
                       value={heatmapMetric}
                       onValueChange={(value) =>
-                        setHeatmapMetric(value as HeatmapMetric)
+                        setHeatmapMetric(value as CalendarMetric)
                       }
                     >
-                      <SelectTrigger id="heatmap-metric">
+                      <SelectTrigger id="calendar-metric">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="units">Units Sold</SelectItem>
-                        <SelectItem value="orders">Order Count</SelectItem>
-                        <SelectItem value="gmv">GMV</SelectItem>
-                        <SelectItem value="revenue">Revenue</SelectItem>
+                        {CALENDAR_METRICS.map(({ key, label }) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
                 </div>
               </CardHeader>
-              <CardContent>
-                <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>Low</span>
-                  <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.12)]" />
-                  <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.3)]" />
-                  <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.5)]" />
-                  <span>High</span>
-                </div>
-
-                <div className="grid grid-cols-7 gap-2">
-                  {WEEKDAY_LABELS.map((label) => (
-                    <div
-                      key={label}
-                      className="px-2 py-1 text-xs font-medium text-muted-foreground"
-                    >
-                      {label}
-                    </div>
-                  ))}
-
-                  {calendarCells.map((cell, idx) => {
-                    if (!cell) {
-                      return (
-                        <div
-                          key={`empty-${idx}`}
-                          className="min-h-[84px] rounded-md border border-dashed border-muted/40"
-                        />
-                      )
-                    }
-
-                    const dayData = byDateMap.get(cell.date)
-                    const orders = dayData?.orders || 0
-                    const units = dayData?.units_sold || 0
-                    const gmv = dayData?.gmv || 0
-                    const revenue = dayData?.revenue || 0
-                    const heatmapValue =
-                      heatmapMetric === "units"
-                        ? units
-                        : heatmapMetric === "orders"
-                          ? orders
-                          : heatmapMetric === "gmv"
-                            ? gmv
-                            : revenue
-                    const heatmapIntensity =
-                      maxHeatmapValue > 0 ? heatmapValue / maxHeatmapValue : 0
-                    const backgroundColor =
-                      heatmapIntensity > 0
-                        ? `rgba(16,185,129,${(0.12 + heatmapIntensity * 0.42).toFixed(3)})`
-                        : undefined
-
-                    return (
+              <CardContent className="space-y-3 px-4 sm:px-6">
+                <CalendarLegend />
+                {selectedMonth ? (
+                  <SalesCalendar
+                    year={selectedYear}
+                    month={selectedMonth}
+                    days={calendarDays}
+                    metric={heatmapMetric}
+                    max={bestDayValue}
+                    onSelect={setSelectedCalendarDate}
+                  />
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+                    {yearMonths.map(({ month, name, summary, value }) => (
                       <button
-                        key={cell.date}
+                        key={month}
                         type="button"
-                        aria-label={formatHeatmapDayAriaLabel(
-                          cell.date,
-                          orders,
-                          units,
-                          gmv,
-                          revenue
-                        )}
-                        className="min-h-[104px] rounded-md border p-2 text-left transition hover:border-primary/60 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                        style={
-                          backgroundColor ? { backgroundColor } : undefined
-                        }
-                        title={`${cell.date}: ${orders} orders, ${units} units, GMV ${formatCurrency(gmv)}, Revenue ${formatCurrency(revenue)}`}
-                        onClick={() => setSelectedCalendarDate(cell.date)}
+                        aria-label={`Open ${name} ${selectedYear} details: ${summary.orders} orders, ${summary.units_sold} units, ${formatCurrency(summary.gmv)} GMV, ${formatCurrency(summary.revenue)} revenue`}
+                        className="rounded-lg border bg-card p-3 text-left transition hover:border-primary/60 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                        style={{
+                          backgroundColor: heatColor(value, bestMonthValue)
+                        }}
+                        onClick={() => {
+                          setSelectedYearlyMonth(month)
+                          setSelectedYearlyCalendarDate(null)
+                        }}
                       >
-                        <div className="text-xs font-semibold">{cell.day}</div>
-                        <div className="mt-2 space-y-1 text-[11px] leading-tight text-muted-foreground">
-                          <div>{orders} orders</div>
-                          <div>{units} units</div>
-                          <div className="font-medium text-foreground">
-                            GMV {formatCurrency(gmv)}
-                          </div>
-                          <div>Revenue {formatCurrency(revenue)}</div>
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-
-                <div className="mt-3 text-xs text-muted-foreground">
-                  Peak {formatHeatmapMetricLabel(heatmapMetric)} in selected
-                  month:{" "}
-                  {formatHeatmapPeakValue(heatmapMetric, {
-                    orders: maxDayOrders,
-                    units: maxDayUnits,
-                    gmv: maxDayGmv,
-                    revenue: maxDayRevenue
-                  })}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {!selectedMonth && yearCalendarMonths.length > 0 && (
-            <Card>
-              <CardHeader>
-                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                  <div>
-                    <CardTitle>Daily Calendar View ({selectedYear})</CardTitle>
-                    <CardDescription>
-                      Orders and units per day across all months with heatmap
-                      intensity by selected metric
-                    </CardDescription>
-                  </div>
-                  <div className="w-full md:w-[220px]">
-                    <Label htmlFor="heatmap-metric-year">Heatmap Basis</Label>
-                    <Select
-                      value={heatmapMetric}
-                      onValueChange={(value) =>
-                        setHeatmapMetric(value as HeatmapMetric)
-                      }
-                    >
-                      <SelectTrigger id="heatmap-metric-year">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="units">Units Sold</SelectItem>
-                        <SelectItem value="orders">Order Count</SelectItem>
-                        <SelectItem value="gmv">GMV</SelectItem>
-                        <SelectItem value="revenue">Revenue</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="mb-5 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>Low</span>
-                  <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.12)]" />
-                  <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.3)]" />
-                  <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.5)]" />
-                  <span>High</span>
-                </div>
-
-                <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-4">
-                  {yearCalendarMonths.map((monthBlock) =>
-                    (() => {
-                      const monthValue =
-                        heatmapMetric === "units"
-                          ? monthBlock.summary.units_sold
-                          : heatmapMetric === "orders"
-                            ? monthBlock.summary.orders
-                            : heatmapMetric === "gmv"
-                              ? monthBlock.summary.gmv
-                              : monthBlock.summary.revenue
-                      const monthIntensity =
-                        maxYearMonthValue > 0
-                          ? monthValue / maxYearMonthValue
-                          : 0
-                      const backgroundColor =
-                        monthIntensity > 0
-                          ? `rgba(16,185,129,${(0.12 + monthIntensity * 0.42).toFixed(3)})`
-                          : undefined
-
-                      return (
-                        <button
-                          key={monthBlock.monthNumber}
-                          type="button"
-                          aria-label={formatHeatmapMonthAriaLabel({
-                            label: monthBlock.monthLabel,
-                            year: selectedYear,
-                            orders: monthBlock.summary.orders,
-                            units: monthBlock.summary.units_sold,
-                            gmv: monthBlock.summary.gmv,
-                            revenue: monthBlock.summary.revenue
-                          })}
-                          className="rounded-lg border bg-card p-3 text-left transition hover:border-primary/60 hover:shadow-sm"
-                          style={
-                            backgroundColor ? { backgroundColor } : undefined
-                          }
-                          onClick={() => {
-                            setSelectedYearlyMonth(monthBlock.monthNumber)
-                            setSelectedYearlyCalendarDate(null)
-                          }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <h3 className="text-sm font-semibold">
-                              {monthBlock.monthLabel}
-                            </h3>
-                            <span className="text-[10px] text-muted-foreground">
-                              {selectedYear}-
-                              {String(monthBlock.monthNumber).padStart(2, "0")}
-                            </span>
-                          </div>
-                          <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-                            <div>
-                              <div className="text-[10px] text-muted-foreground">
-                                Orders
-                              </div>
-                              <div className="font-semibold leading-tight">
-                                {monthBlock.summary.orders}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[10px] text-muted-foreground">
-                                Units
-                              </div>
-                              <div className="font-semibold leading-tight">
-                                {monthBlock.summary.units_sold}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[10px] text-muted-foreground">
-                                GMV
-                              </div>
-                              <div className="text-xs font-semibold leading-tight tabular-nums">
-                                {formatCurrency(monthBlock.summary.gmv)}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[10px] text-muted-foreground">
-                                Revenue
-                              </div>
-                              <div className="text-xs font-semibold leading-tight tabular-nums">
-                                {formatCurrency(monthBlock.summary.revenue)}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-[10px] text-muted-foreground">
-                                Profit
+                        <h3 className="text-sm font-semibold">{name}</h3>
+                        <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                          {[
+                            ["Orders", summary.orders],
+                            ["Units", summary.units_sold],
+                            ["GMV", formatCurrency(summary.gmv)],
+                            ["Revenue", formatCurrency(summary.revenue)],
+                            ["Profit", formatCurrency(summary.profit)]
+                          ].map(([label, text]) => (
+                            <div key={label}>
+                              <div className="text-[11px] text-muted-foreground">
+                                {label}
                               </div>
                               <div
-                                className={`text-xs font-semibold leading-tight ${
-                                  monthBlock.summary.profit >= 0
-                                    ? "text-success"
-                                    : "text-destructive"
-                                }`}
+                                className={`font-semibold leading-tight tabular-nums ${label === "Profit" && summary.profit < 0 ? "text-destructive" : ""}`}
                               >
-                                {formatCurrency(monthBlock.summary.profit)}
+                                {text}
                               </div>
                             </div>
-                          </div>
-                        </button>
-                      )
-                    })()
-                  )}
-                </div>
-
-                <div className="mt-3 text-xs text-muted-foreground">
-                  Peak {formatHeatmapMetricLabel(heatmapMetric)} in selected
-                  year:{" "}
-                  {formatHeatmapPeakValue(heatmapMetric, {
-                    orders: maxDayOrders,
-                    units: maxDayUnits,
-                    gmv: maxDayGmv,
-                    revenue: maxDayRevenue
-                  })}
-                </div>
+                          ))}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Best day by {metricLabel === "GMV" ? "GMV" : metricLabel.toLowerCase()}:{" "}
+                  {metricText(heatmapMetric, bestDayValue)}
+                </p>
               </CardContent>
             </Card>
           )}
@@ -1328,7 +991,9 @@ export function ReportsClient({
                     <TableHeader>
                       <TableRow>
                         <TableHead>Channel</TableHead>
-                        <TableHead>Product</TableHead>
+                        <TableHead className="hidden lg:table-cell">
+                          Product
+                        </TableHead>
                         <TableHead>Pack</TableHead>
                         <TableHead className="text-right">Units</TableHead>
                         <TableHead className="text-right">GMV</TableHead>
@@ -1393,7 +1058,7 @@ export function ReportsClient({
                                 <TableCell className="font-medium">
                                   {channelLabels[item.channel]}
                                 </TableCell>
-                                <TableCell className="text-muted-foreground">
+                                <TableCell className="hidden text-muted-foreground lg:table-cell">
                                   {item.name}
                                 </TableCell>
                                 <TableCell className="text-muted-foreground">
@@ -1564,55 +1229,15 @@ export function ReportsClient({
         open={Boolean(selectedCalendarDate)}
         onOpenChange={(open) => !open && setSelectedCalendarDate(null)}
       >
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-h-[85dvh] w-[calc(100%-1.5rem)] max-w-2xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Daily Item Details</DialogTitle>
-            <DialogDescription>{selectedCalendarDate || "-"}</DialogDescription>
+            <DialogTitle>
+              {selectedCalendarDate && dayTitle(selectedCalendarDate)}
+            </DialogTitle>
+            <DialogDescription>What sold on this day</DialogDescription>
           </DialogHeader>
-
-          <div className="text-sm text-muted-foreground">
-            Total GMV:{" "}
-            <span className="font-semibold text-foreground">
-              {formatCurrency(selectedCalendarTotalGmv)}
-            </span>
-            <span className="mx-2">·</span>
-            Total Revenue:{" "}
-            <span className="font-semibold text-foreground">
-              {formatCurrency(selectedCalendarTotalRevenue)}
-            </span>
-          </div>
-
-          {selectedCalendarItems.length === 0 ? (
-            <div className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
-              No sold items for this day.
-            </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Item Sold</TableHead>
-                  <TableHead className="text-right">Quantity</TableHead>
-                  <TableHead className="text-right">GMV</TableHead>
-                  <TableHead className="text-right">Revenue</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {selectedCalendarItems.map((item) => (
-                  <TableRow key={item.sku}>
-                    <TableCell className="font-medium">{item.name}</TableCell>
-                    <TableCell className="text-right">
-                      {item.quantity}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold">
-                      {formatCurrency(item.gmv)}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold">
-                      {formatCurrency(item.revenue)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+          {selectedCalendarDate && (
+            <DayItems day={calendarDays[selectedCalendarDate]} />
           )}
         </DialogContent>
       </Dialog>
@@ -1626,186 +1251,57 @@ export function ReportsClient({
           }
         }}
       >
-        <DialogContent className="max-w-4xl">
+        <DialogContent className="max-h-[85dvh] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto px-4 sm:px-6">
           <DialogHeader>
             <DialogTitle>
-              {selectedYearlyMonthBlock?.monthLabel} {selectedYear} Heatmap
+              {selectedYearlyMonth && monthName(selectedYearlyMonth)}{" "}
+              {selectedYear}
             </DialogTitle>
             <DialogDescription>
-              Daily orders, units, GMV, and revenue for the selected month.
+              Choose a day to see what sold. Colored by{" "}
+              {metricLabel === "GMV" ? "GMV" : metricLabel.toLowerCase()}.
             </DialogDescription>
           </DialogHeader>
-
-          {selectedYearlyMonthBlock ? (
-            <div className="space-y-5">
-              <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
-                <span>Low</span>
-                <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.12)]" />
-                <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.3)]" />
-                <div className="h-3 w-6 rounded border bg-[rgba(16,185,129,0.5)]" />
-                <span>High</span>
-              </div>
-
-              <div className="grid grid-cols-7 gap-2">
-                {WEEKDAY_LABELS.map((label) => (
-                  <div
-                    key={`modal-${label}`}
-                    className="px-2 py-1 text-xs font-medium text-muted-foreground"
-                  >
-                    {label}
-                  </div>
-                ))}
-
-                {selectedYearlyMonthDetails.map((cell, idx) => {
-                  if (!cell) {
-                    return (
-                      <div
-                        key={`modal-empty-${idx}`}
-                        className="min-h-[84px] rounded-md border border-dashed border-muted/40"
-                      />
-                    )
-                  }
-
-                  const dayData = byDateMap.get(cell.date)
-                  const orders = dayData?.orders || 0
-                  const units = dayData?.units_sold || 0
-                  const gmv = dayData?.gmv || 0
-                  const revenue = dayData?.revenue || 0
-                  const heatmapValue =
-                    heatmapMetric === "units"
-                      ? units
-                      : heatmapMetric === "orders"
-                        ? orders
-                        : heatmapMetric === "gmv"
-                          ? gmv
-                          : revenue
-                  const heatmapIntensity =
-                    maxHeatmapValue > 0 ? heatmapValue / maxHeatmapValue : 0
-                  const backgroundColor =
-                    heatmapIntensity > 0
-                      ? `rgba(16,185,129,${(0.12 + heatmapIntensity * 0.42).toFixed(3)})`
-                      : undefined
-
-                  return (
-                    <button
-                      key={cell.date}
-                      type="button"
-                      aria-label={formatHeatmapDayAriaLabel(
-                        cell.date,
-                        orders,
-                        units,
-                        gmv,
-                        revenue
-                      )}
-                      className="min-h-[104px] rounded-md border p-2 text-left transition hover:border-primary/60 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                      style={backgroundColor ? { backgroundColor } : undefined}
-                      title={`${cell.date}: ${orders} orders, ${units} units, GMV ${formatCurrency(gmv)}, Revenue ${formatCurrency(revenue)}`}
-                      onClick={() => setSelectedYearlyCalendarDate(cell.date)}
-                    >
-                      <div className="text-xs font-semibold">{cell.day}</div>
-                      <div className="mt-2 space-y-1 text-[11px] leading-tight text-muted-foreground">
-                        <div>{orders} orders</div>
-                        <div>{units} units</div>
-                        <div className="font-medium text-foreground">
-                          GMV {formatCurrency(gmv)}
-                        </div>
-                        <div>Revenue {formatCurrency(revenue)}</div>
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-
-              {selectedYearlyDayDetails ? (
-                <div className="rounded-lg border p-4">
-                  <div className="mb-3">
-                    <h3 className="font-semibold">
-                      {selectedYearlyCalendarDate}
-                    </h3>
-                    <p className="text-sm text-muted-foreground">
-                      {selectedYearlyDayDetails.orders} orders •{" "}
-                      {selectedYearlyDayDetails.units} units • GMV{" "}
-                      {formatCurrency(selectedYearlyDayDetails.gmv)} • Revenue{" "}
-                      {formatCurrency(selectedYearlyDayDetails.revenue)}
-                    </p>
-                  </div>
-
-                  {selectedYearlyDayDetails.items.length > 0 ? (
-                    <div className="space-y-2">
-                      {selectedYearlyDayDetails.items.map((item) => (
-                        <div
-                          key={`${selectedYearlyCalendarDate}-${item.sku}`}
-                          className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-sm"
-                        >
-                          <div>
-                            <div className="font-medium">{item.name}</div>
-                            <div className="text-xs text-muted-foreground">
-                              {item.sku}
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <div>{item.quantity} units</div>
-                            <div className="text-xs text-muted-foreground">
-                              GMV {formatCurrency(item.gmv)} · Revenue{" "}
-                              {formatCurrency(item.revenue)}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-sm text-muted-foreground">
-                      No item details for this day.
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-                  Click a day to inspect the item-level breakdown.
-                </div>
-              )}
-            </div>
-          ) : null}
+          {selectedYear && selectedYearlyMonth && (
+            <SalesCalendar
+              year={selectedYear}
+              month={selectedYearlyMonth}
+              days={calendarDays}
+              metric={heatmapMetric}
+              max={bestDayValue}
+              selected={selectedYearlyCalendarDate}
+              onSelect={setSelectedYearlyCalendarDate}
+            />
+          )}
+          {selectedYearlyCalendarDate && (
+            // A new key for each day, so that each choice scrolls its result into view.
+            <section
+              key={selectedYearlyCalendarDate}
+              ref={scrollIntoView}
+              className="scroll-mb-6 space-y-3 border-t pt-4"
+            >
+              <h3 className="font-semibold">
+                {dayTitle(selectedYearlyCalendarDate)}
+              </h3>
+              <DayItems day={calendarDays[selectedYearlyCalendarDate]} />
+            </section>
+          )}
         </DialogContent>
       </Dialog>
     </div>
   )
 }
 
-function formatHeatmapDayAriaLabel(
-  date: string,
-  orders: number,
-  units: number,
-  gmv: number,
-  revenue: number
-) {
-  return `Open details for ${date}: ${orders} orders, ${units} units, ${formatCurrency(gmv)} GMV, ${formatCurrency(revenue)} revenue`
+function scrollIntoView(element: HTMLElement | null) {
+  element?.scrollIntoView({ block: "nearest" })
 }
 
-function formatHeatmapMonthAriaLabel(input: {
-  label: string
-  year: number | undefined
-  orders: number
-  units: number
-  gmv: number
-  revenue: number
-}) {
-  return `Open ${input.label} ${input.year ?? ""} details: ${input.orders} orders, ${input.units} units, ${formatCurrency(input.gmv)} GMV, ${formatCurrency(input.revenue)} revenue`.trim()
-}
-
-function formatHeatmapMetricLabel(metric: HeatmapMetric) {
-  if (metric === "units") return "units sold"
-  if (metric === "orders") return "order count"
-  if (metric === "gmv") return "GMV"
-  return "Revenue"
-}
-
-function formatHeatmapPeakValue(
-  metric: HeatmapMetric,
-  values: { orders: number; units: number; gmv: number; revenue: number }
-) {
-  if (metric === "units") return `${values.units.toLocaleString()} units`
-  if (metric === "orders") return `${values.orders.toLocaleString()} orders`
-  if (metric === "gmv") return formatCurrency(values.gmv)
-  return formatCurrency(values.revenue)
+function dayTitle(date: string) {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC"
+  })
 }
