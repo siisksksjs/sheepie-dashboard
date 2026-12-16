@@ -40,6 +40,7 @@ type ShopeeRequest = (
 const seconds = (date: Date) => Math.floor(date.getTime() / 1000)
 const date = (value: unknown) => new Date(Number(value) * 1000)
 
+/** Shopee sends null for an empty list, so callers decide whether null may mean that. */
 function rows(value: unknown, what: string): Raw[] {
   if (!Array.isArray(value)) throw new ShopeeApiError("http_malformed", `Shopee sent an answer without its ${what}`)
   return value as Raw[]
@@ -66,7 +67,7 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
 
   async function readMainItemIds(dealId: number): Promise<number[]> {
     const answer = await get("get_add_on_deal_main_item", { add_on_deal_id: dealId })
-    return rows(answer.main_item_list, "main products")
+    return rows(answer.main_item_list === null ? [] : answer.main_item_list, "main products")
       .filter((item) => item.status === ENABLED)
       .map((item) => Number(item.item_id))
   }
@@ -74,7 +75,7 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
   async function readExtras(dealId: number): Promise<DealExtra[]> {
     const answer = await get("get_add_on_deal_sub_item", { add_on_deal_id: dealId })
     // Shopee also lists the options that were not picked, switched off.
-    return rows(answer.sub_item_list, "extras")
+    return rows(answer.sub_item_list === null ? [] : answer.sub_item_list, "extras")
       .filter((item) => item.status === ENABLED)
       .map((item) => ({
         itemId: Number(item.item_id),
@@ -141,7 +142,7 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
       for (const status of ["upcoming", "ongoing"]) {
         for (let page = 1; ; page++) {
           const answer = await get("get_add_on_deal_list", { promotion_status: status, page_no: page, page_size: PAGE_SIZE })
-          const none = answer.add_on_deal_list === undefined && answer.more === false
+          const none = answer.add_on_deal_list == null && answer.more === false
           for (const raw of none ? [] : rows(answer.add_on_deal_list, "deals")) {
             const dealId = Number(raw.add_on_deal_id)
             deals.set(dealId, { dealId, name: String(raw.add_on_deal_name ?? ""), start: date(raw.start_time), end: date(raw.end_time) })

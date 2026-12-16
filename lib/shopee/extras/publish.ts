@@ -36,6 +36,12 @@ export function explain(error: unknown): string {
   return `Shopee said: ${said || error.code}`
 }
 
+/** For the server's log. Only codes of our own or Shopee's, because other messages may hold an address. */
+function logProblem(step: string, error: unknown): void {
+  if (error instanceof OfferProblem) return
+  console.error(`Checkout extra, ${step}: ${error instanceof ShopeeApiError ? `${error.code} (${explain(error)})` : error instanceof Error ? error.name : "unknown"}`)
+}
+
 const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join()
 
 function difference(offer: OfferToSend, deal: DealRead): string | null {
@@ -100,6 +106,7 @@ export async function publishOffer(
     before = await client.listOpenDeals()
     await refuseOverlap(offer, before, client)
   } catch (error) {
+    logProblem("checking open deals", error)
     return { state: "failed", dealId: null, message: explain(error) }
   }
 
@@ -113,6 +120,7 @@ export async function publishOffer(
     if (changed) throw new OfferProblem(`Shopee did not save ${changed} as approved, so the offer was taken off again.`)
     return { state: "live", dealId, message: null }
   } catch (error) {
+    logProblem(dealId === null ? "making the deal" : "filling the deal", error)
     const message = explain(error)
     if (dealId === null && isRefusal(error)) return { state: "failed", dealId: null, message }
     try {

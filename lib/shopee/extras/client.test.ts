@@ -57,6 +57,21 @@ describe("extras client", () => {
     await expect(client.addExtras(77, [{ itemId: 20, modelId: 2, price: 1, limit: 1 }])).rejects.toThrow("already in other bundle deal")
   })
 
+  it("knows that Shopee sends null instead of an empty list", async () => {
+    const { client } = setup({
+      get_add_on_deal_list: { add_on_deal_list: null, more: false },
+      get_add_on_deal_main_item: { add_on_deal_id: 77, main_item_list: null },
+      get_add_on_deal_sub_item: { add_on_deal_id: 77, sub_item_list: null },
+    })
+    expect(await client.listOpenDeals()).toEqual([])
+    expect(await client.dealItemIds(77)).toEqual([])
+  })
+
+  it("does not take a cut-off list for an empty one", async () => {
+    const { client } = setup({ get_add_on_deal_list: { add_on_deal_list: null, more: true } })
+    await expect(client.listOpenDeals()).rejects.toThrow("without its deals")
+  })
+
   it("fails without a deal ID", async () => {
     await expect(setup({ add_add_on_deal: {} }).client.createDeal({ name: "x", start, end, perOrder: 1 })).rejects.toMatchObject({ code: "http_malformed" })
   })
