@@ -53,8 +53,8 @@ function difference(offer: OfferToSend, deal: DealRead): string | null {
   if (second(deal.start) !== second(offer.start) || second(deal.end) !== second(offer.end)) return "the dates"
   if (deal.perOrder !== offer.perOrder) return "the number per order"
   if (!sameSet(deal.mainItemIds.map(String), offer.mainItemIds.map(String))) return "the main products"
-  const wanted = offer.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`)
-  return sameSet(deal.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`), wanted) ? null : offer.minSpend === null ? "the extras and their prices" : "the gifts"
+  const wanted = offer.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}:${offer.perOrder}`)
+  return sameSet(deal.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}:${extra.limit}`), wanted) ? null : offer.minSpend === null ? "the extras and their prices" : "the gifts"
 }
 
 async function refuseOverlap(offer: OfferToSend, open: OpenDeal[], client: ExtrasClient): Promise<void> {

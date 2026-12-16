@@ -78,6 +78,14 @@ describe("extras client", () => {
     })
   })
 
+  it("takes the larger of a gift deal's two limits, so neither can be wrong unseen", async () => {
+    const { client } = setup({
+      get_add_on_deal: { promotion_type: 1, purchase_min_spend: 700_000, per_gift_num: 1, promotion_purchase_limit: 50 },
+      get_add_on_deal_main_item: { main_item_list: null }, get_add_on_deal_sub_item: { sub_item_list: null },
+    })
+    expect((await client.readDeal(78)).perOrder).toBe(50)
+  })
+
   it("fails when Shopee refuses one item inside a good answer", async () => {
     const { client } = setup({
       add_add_on_deal_main_item: { main_item_list: [{ item_id: 10, status: 1, fail_error: null, fail_message: null }] },

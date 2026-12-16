@@ -138,7 +138,7 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
         start: date(deal.start_time),
         end: date(deal.end_time),
         kind: isGift ? "gift" : deal.promotion_type === DISCOUNT_DEAL ? "extra" : "other",
-        perOrder: Number(isGift ? deal.per_gift_num : deal.promotion_purchase_limit),
+        perOrder: isGift ? Math.max(Number(deal.per_gift_num), Number(deal.promotion_purchase_limit)) : Number(deal.promotion_purchase_limit),
         minSpend: isGift ? Number(deal.purchase_min_spend) : null,
         mainItemIds: await readMainItemIds(dealId),
         extras: await readExtras(dealId),

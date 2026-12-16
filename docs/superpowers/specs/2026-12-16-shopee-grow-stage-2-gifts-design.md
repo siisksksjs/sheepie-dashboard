@@ -9,17 +9,18 @@ Five gift deals made by hand in Seller Centre, all the same shape: buy the Cervi
 ## What Tim can do
 
 - Make a gift deal: name, main listings, lowest spend, one or more gifts to choose from, start and end.
-- See what a gift costs, how many of the main product reach the lowest spend, and what the smallest such order leaves after the gift, before and after ads.
+- See what a gift costs, and the least an order with the gift can leave, before and after ads, with the basket that does it.
 - Approve, stop, copy, and read the history, as with checkout extras.
-- See how many buyers took the gift and what the gifts cost.
+- See how many of the orders that spent enough got the gift, and what the gifts cost.
 
 A buyer gets one gift per order, as in all five deals so far.
 
 ## Rules
 
 - A gift deal is an add-on deal with `promotion_type` 1, a lowest spend and gifts at Rp0. It is stored as an offer with `min_spend`; an offer without it is a checkout extra.
-- A gift needs a known product cost. An order that only just reaches the lowest spend must not lose money before ads. With ads counted, losing money is a warning, not a refusal.
+- A gift needs a known product cost. So does every option of the main products, and each must be linked to a product. No order that reaches the lowest spend may lose money before ads, also not a mix of packs, kits and singles, with packaging counted. With ads counted, losing money is a warning, not a refusal.
 - Everything in the "Safety" part of the checkout extras design holds. The lowest spend, the number of gifts and the Rp0 price are read back and compared too.
+- The lowest spend is at most Rp20.000.000, to catch extra zeros.
 - No dates are filled in: a gift deal is for a moment Tim picks.
 
 ## Approaches

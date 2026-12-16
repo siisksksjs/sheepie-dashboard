@@ -70,7 +70,7 @@ type SaleRow = {
 const MAX_NAMES = 2
 const OPEN: OfferStatus[] = ["sending", "scheduled", "running", "unclear"]
 
-async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, settings }: Offers): Promise<ExtrasCatalog> {
+async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, settings, unlinkedItemIds }: Offers): Promise<ExtrasCatalog> {
   const titleRows = must(
     await fetchAllRows<{ item_id: number; item_name: string | null }>(() =>
       supabase.from("shopee_listing_map").select("item_id, item_name").order("item_id").order("model_id")
@@ -94,9 +94,10 @@ async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, setti
   }
   return {
     feeRate: settings.feeRate,
+    packagingCost: settings.packagingCost,
     listings: [...byListing].map(([itemId, options]) => {
       const singles = options.filter((option) => option.packs === 1 && !option.isKit).map((option) => option.price)
-      return { itemId, label: labels.get(itemId)!, price: singles.length > 0 ? Math.min(...singles) : null }
+      return { itemId, label: labels.get(itemId)!, price: singles.length > 0 ? Math.min(...singles) : null, hasUnlinked: unlinkedItemIds.has(itemId) }
     }),
     options: models.map((model) => ({
       itemId: model.itemId,
@@ -167,7 +168,8 @@ async function loadSavedOffers(supabase: SupabaseClient, feeRate: number, now: D
           price: Number(sale.price),
         })),
       orders,
-      feeRate
+      feeRate,
+      row.min_spend === null ? 0 : Number(row.min_spend)
     ),
     log: logRows.filter((entry) => entry.offer_id === row.id).map(({ id, at, who, what }) => ({ id: Number(id), at, who, what })),
   }))

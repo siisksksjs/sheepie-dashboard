@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
-  checkDraft, extraProfit, offerStatus, parseDraft, resolveStart, smallestOrder, suggestGift, suggestOffer, summarizeExtras, unitsNeeded,
+  checkDraft, extraProfit, offerStatus, parseDraft, resolveStart, smallestOrder, suggestGift, suggestOffer, summarizeExtras,
   type Draft, type ExtrasCatalog, type OpenOffer,
 } from "./extras"
 
@@ -10,7 +10,8 @@ const MASK = { itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyema
 const CALMI = { ...MASK, itemId: 30, modelId: 5, label: "Calmi", listing: "Calmi", price: 108_000, cost: 10_000, lowest: 14_000, counted: 40 }
 const catalog: ExtrasCatalog = {
   feeRate: 0.28,
-  listings: [{ itemId: 10, label: "Pillow", price: 838_000 }, { itemId: 20, label: "Eyemask", price: 218_000 }],
+  packagingCost: 0,
+  listings: [{ itemId: 10, label: "Pillow", price: 838_000, hasUnlinked: false }, { itemId: 20, label: "Eyemask", price: 218_000, hasUnlinked: false }],
   options: [
     { itemId: 10, modelId: 1, label: "Pillow", listing: "Pillow", isKit: false, packs: 1, price: 838_000, cost: 257_720, lowest: 358_000, withAds: 500_000, counted: 78 },
     MASK,
@@ -78,14 +79,27 @@ describe("checkDraft for a gift", () => {
     ["the same gift twice", { extras: [{ itemId: 20, modelId: 2, price: 0 }, { itemId: 20, modelId: 2, price: 0 }] }, /gift is in the list twice/],
     ["a gift with a price", { extras: [{ itemId: 20, modelId: 2, price: 1_000 }] }, /free/],
     ["a gift without a known cost", { extras: [{ itemId: 20, modelId: 4, price: 0 }] }, /cost/],
-    ["a gift that is also the main product", { mainItemIds: [10, 20] }, /main product and a gift/],
+    ["a gift that is also the main product", { extras: [{ itemId: 10, modelId: 1, price: 0 }] }, /main product and a gift/],
     ["no lowest spend", { minSpend: 0 }, /lowest spend/],
     ["a lowest spend with cents", { minSpend: 800_000.5 }, /lowest spend/],
     ["more than one gift per order", { perOrder: 2 }, /one gift/],
+    ["a lowest spend with zeros too many", { minSpend: 80_000_000 }, /20\.000\.000/],
+    ["a main product with a cost missing", { mainItemIds: [20], extras: [{ itemId: 10, modelId: 1, price: 0 }] }, /No cost has no product cost/],
   ])("refuses %s", (_what, extra, message) => {
     const errors = checkGift(extra)
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toMatch(message)
+    expect(errors[0].replace(/\u00a0/g, " ")).toMatch(message)
+  })
+
+  it("refuses a main product with options that nobody linked", () => {
+    const unlinked = { ...catalog, listings: catalog.listings.map((listing) => ({ ...listing, hasUnlinked: true })) }
+    expect(checkDraft(gift(), unlinked, [], NOW)[0]).toMatch(/not linked/)
+  })
+
+  it("shows a loss before the dates are picked", () => {
+    const dear = { ...catalog, options: catalog.options.map((option) => (option.itemId === 20 ? { ...option, cost: 400_000 } : option)) }
+    const errors = checkDraft(gift({ startAt: "", endAt: "" }), dear, [{ name: "Other", itemIds: [10], startAt: NOW.toISOString(), endAt: "2026-12-20T00:00:00Z" }], NOW)
+    expect(errors).toEqual([expect.stringMatching(/loses money/), "Pick the dates."])
   })
 
   it("refuses a gift that costs more than the smallest order earns", () => {
@@ -101,17 +115,39 @@ describe("checkDraft for a gift", () => {
 })
 
 describe("smallestOrder", () => {
-  it("takes the order that only just reaches the lowest spend", () => {
+  const SINGLE = { ...CALMI, itemId: 10, modelId: 1, label: "Single", price: 108_000, cost: 40_000 }
+  const PACK = { ...SINGLE, modelId: 2, label: "Pack of 4", packs: 4, price: 400_000, cost: 160_000 }
+  const withOptions = (...options: ExtrasCatalog["options"]) => ({ ...catalog, options: [...options, MASK] })
+
+  it("finds the order that only just gets the gift, before and after ads", () => {
     // 838,000 x 0.72 - 257,720 - 62,000. An ad costs 500,000 x 0.72 - 257,720.
-    expect(smallestOrder(gift(), catalog)).toEqual({ label: "Pillow", units: 1, left: 283_640, afterAds: 181_360 })
-    expect(smallestOrder(gift({ minSpend: 838_001 }), catalog)).toMatchObject({ units: 2, left: 2 * 345_640 - 62_000 })
+    expect(smallestOrder(gift(), catalog)).toEqual({ basket: "1 x Pillow", left: 283_640, withAd: { basket: "1 x Pillow", left: 181_360 } })
+    expect(smallestOrder(gift({ minSpend: 838_001 }), catalog)).toMatchObject({ basket: "2 x Pillow", left: 2 * 345_640 - 62_000 })
   })
 
-  it("looks at every option of the main products, and at the dearest gift", () => {
-    const options = [...catalog.options, { ...MASK, itemId: 10, modelId: 9, label: "Pillow cover", price: 400_000, cost: 250_000 }]
+  it("also looks at mixed baskets", () => {
+    // 5 singles leave 126,800; this one leaves less.
+    expect(smallestOrder(gift({ minSpend: 500_000 }), withOptions(SINGLE, PACK))).toEqual({ basket: "1 x Pack of 4 and 1 x Single", left: 165_760 - 62_000, withAd: null })
+  })
+
+  it("counts packaging once, also when the ad cost comes from a price that covers it", () => {
+    const packed = { ...catalog, packagingCost: 10_000 }
+    // The ad price of 500,000 now pays for 10,000 of packaging, so the ad itself is 10,000 cheaper.
+    expect(smallestOrder(gift(), packed)).toEqual({ basket: "1 x Pillow", left: 273_640, withAd: { basket: "1 x Pillow", left: 181_360 } })
+  })
+
+  it("looks for the worst ad order by itself", () => {
+    const mask = { ...MASK, itemId: 10, modelId: 8, label: "Cheap", price: 450_000, cost: 250_000, withAds: null }
+    const pillow = { ...MASK, itemId: 10, modelId: 9, label: "Advertised", price: 838_000, cost: 520_000, withAds: 931_000 }
+    const order = smallestOrder(gift({ minSpend: 400_000 }), withOptions(mask, pillow))!
+    expect(order.basket).toBe("1 x Cheap")
+    expect(order.withAd!.basket).toBe("1 x Advertised")
+    expect(order.withAd!.left).toBeLessThan(0)
+  })
+
+  it("takes the dearest gift", () => {
     const both = [{ itemId: 30, modelId: 5, price: 0 }, { itemId: 20, modelId: 2, price: 0 }]
-    expect(smallestOrder(gift({ minSpend: 400_000, extras: both }), { ...catalog, options: [...options, CALMI] }))
-      .toEqual({ label: "Pillow cover", units: 1, left: 288_000 - 250_000 - 62_000, afterAds: null })
+    expect(smallestOrder(gift({ extras: both }), { ...catalog, options: [...catalog.options, CALMI] })!.left).toBe(283_640)
   })
 
   it("does not guess without a cost, a gift or a lowest spend", () => {
@@ -120,16 +156,10 @@ describe("smallestOrder", () => {
     expect(smallestOrder(gift({ extras: [{ itemId: 20, modelId: 4, price: 0 }] }), catalog)).toBeNull()
     expect(smallestOrder(gift({ mainItemIds: [20], extras: [{ itemId: 30, modelId: 5, price: 0 }] }), { ...catalog, options: [...catalog.options, CALMI] })).toBeNull()
   })
-
-  it("says how many products reach the lowest spend", () => {
-    expect(unitsNeeded(700_000, 838_000)).toBe(1)
-    expect(unitsNeeded(400_000, 218_000)).toBe(2)
-    expect(unitsNeeded(436_000, 218_000)).toBe(2)
-  })
 })
 
 describe("suggestGift", () => {
-  const withCalmi = { ...catalog, listings: [...catalog.listings, { itemId: 30, label: "Calmi", price: 108_000 }], options: [...catalog.options, CALMI] }
+  const withCalmi = { ...catalog, listings: [...catalog.listings, { itemId: 30, label: "Calmi", price: 108_000, hasUnlinked: false }], options: [...catalog.options, CALMI] }
 
   it("gives the cheapest product with the dearest one, just under its price", () => {
     expect(suggestGift(withCalmi, new Set())).toEqual({ mainItemIds: [10], extras: [{ itemId: 30, modelId: 5, price: 0 }], minSpend: 800_000 })
@@ -207,6 +237,13 @@ describe("summarizeExtras", () => {
   ])
   const line = (orderId: string, isExtra: boolean, quantity = 1) =>
     ({ orderId, itemId: isExtra ? 20 : 10, modelId: isExtra ? 2 : 1, isExtra, quantity, price: isExtra ? 179_000 : 838_000 })
+
+  it("counts only the orders that spent enough for the gift", () => {
+    const small = { ...line("b", false), price: 218_000 }
+    const given = { ...line("a", true), price: 0 }
+    expect(summarizeExtras(extras, [line("a", false), given, small], orders, 0.28, 800_000)).toMatchObject({ mainOrders: 1, takenOrders: 1 })
+    expect(summarizeExtras(extras, [{ ...small, quantity: 4 }], orders, 0.28, 800_000)).toMatchObject({ mainOrders: 1, takenOrders: 0 })
+  })
 
   it("counts a gift as what it costs", () => {
     const given = { ...line("a", true), price: 0 }

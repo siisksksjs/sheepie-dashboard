@@ -20,7 +20,8 @@ describe("form values", () => {
 describe("firstDraft", () => {
   const catalog = {
     feeRate: 0.28,
-    listings: [{ itemId: 10, label: "Pillow", price: 838_000 }],
+    packagingCost: 0,
+    listings: [{ itemId: 10, label: "Pillow", price: 838_000, hasUnlinked: false }],
     options: [{ itemId: 20, modelId: 2, label: "Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153 }],
   }
   it("starts empty, for two weeks, as soon as possible", () => {

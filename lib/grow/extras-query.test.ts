@@ -43,10 +43,10 @@ describe("loadExtras", () => {
   it("lists what can be sold, with names that tell listings apart", async () => {
     const { catalog, suggestion } = await load()
     expect(catalog.listings).toEqual([
-      { itemId: 10, label: "CerviCloud pillow", price: 838_000 },
-      { itemId: 20, label: "LumiCloud eye mask", price: 218_000 },
-      { itemId: 21, label: "LumiCloud eye mask (Sheepie LumiCloud Second Listing)", price: 220_000 },
-      { itemId: 40, label: "Silence Kit", price: null },
+      { itemId: 10, label: "CerviCloud pillow", price: 838_000, hasUnlinked: false },
+      { itemId: 20, label: "LumiCloud eye mask", price: 218_000, hasUnlinked: false },
+      { itemId: 21, label: "LumiCloud eye mask (Sheepie LumiCloud Second Listing)", price: 220_000, hasUnlinked: false },
+      { itemId: 40, label: "Silence Kit", price: null, hasUnlinked: false },
     ])
     expect(catalog.options.find((option) => option.modelId === 2)).toEqual({
       itemId: 20, modelId: 2, label: "LumiCloud Apricot", listing: "LumiCloud eye mask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153,
@@ -61,6 +61,12 @@ describe("loadExtras", () => {
     const { offers, catalog } = await load({ shopee_extras_offers: [gift, offer()] })
     expect(offers.map((row) => [row.id, row.minSpend])).toEqual([["g1", 800_000], ["o1", null]])
     expect(catalog.feeRate).toBe(0.28)
+  })
+
+  it("says which listings have options without a product", async () => {
+    const { catalog } = await load({ shopee_model_prices: [price(10, 1, 838_000), price(10, 7, 1), price(20, 2, 218_000), price(20, 9, 1, 0)] })
+    expect(catalog.listings.map((row) => [row.itemId, row.hasUnlinked])).toEqual([[10, true], [20, false]])
+    expect(catalog.packagingCost).toBe(0)
   })
 
   it("suggests a gift only while its products are free", async () => {

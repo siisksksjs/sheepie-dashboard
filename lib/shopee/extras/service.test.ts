@@ -9,8 +9,11 @@ const NOW = new Date("2026-12-16T07:00:00Z")
 const WHO = "owner@example.com"
 const catalog: ExtrasCatalog = {
   feeRate: 0.28,
-  listings: [{ itemId: 10, label: "Pillow", price: 838_000 }, { itemId: 20, label: "Eyemask", price: 218_000 }],
-  options: [{ itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153 }],
+  packagingCost: 0,
+  listings: [{ itemId: 10, label: "Pillow", price: 838_000, hasUnlinked: false }, { itemId: 20, label: "Eyemask", price: 218_000, hasUnlinked: false }],
+  options: [
+    { itemId: 10, modelId: 1, label: "Pillow", listing: "Pillow", isKit: false, packs: 1, price: 838_000, cost: 257_720, lowest: 358_000, withAds: null, counted: 78 },
+    { itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153 }],
 }
 const draft = (extra: Partial<Draft> = {}): Draft => ({
   id: "6d3f1f0e-6c8a-4f0a-9d55-0d5d4c3b2a10", name: "Pillow + eye mask", mainItemIds: [10],

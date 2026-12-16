@@ -34,8 +34,7 @@ export function useOffer(first: () => Draft, catalog: ExtrasCatalog, open: OpenO
     setProblem(null)
     setDraft((current) => ({ ...current, ...part }))
   }
-  const errors =
-    draft.endAt === "" || draft.startAt === "" ? ["Pick the dates."] : checkDraft(draft, catalog, open, checkedAt)
+  const errors = checkDraft(draft, catalog, open, checkedAt)
 
   function review() {
     const at = new Date()

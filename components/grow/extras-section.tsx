@@ -36,7 +36,7 @@ function Result({ offer }: { offer: ExtrasOffer }) {
         <strong>
           {result.takenOrders} of {result.mainOrders}
         </strong>{" "}
-        orders got the gift. Gifts cost you <strong>{formatCurrency(Math.abs(result.profit))}</strong>
+        orders that spent enough got the gift. Gifts cost you <strong>{formatCurrency(-result.profit)}</strong>
       </p>
     )
   }

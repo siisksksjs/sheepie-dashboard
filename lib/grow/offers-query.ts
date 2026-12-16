@@ -23,6 +23,8 @@ export type Offers = {
   warnings: OfferWarning[]
   /** Options on sale that no product is linked to, so nothing about them is checked. */
   unlinked: number
+  /** The listings those options are in. */
+  unlinkedItemIds: ReadonlySet<number>
   /** Null before the first reading. */
   readAt: string | null
 }
@@ -166,6 +168,9 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
       now,
     }),
     unlinked: onSale.length - models.length,
+    unlinkedItemIds: new Set(
+      onSale.filter((row) => !linked.get(`${Number(row.item_id)}:${Number(row.model_id)}`)?.sku).map((row) => Number(row.item_id))
+    ),
     readAt,
   }
 }

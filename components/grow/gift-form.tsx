@@ -6,38 +6,33 @@ import { X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { smallestOrder, unitsNeeded, type Draft, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
+import { smallestOrder, type Draft, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
 import { firstGift, parseRupiah, type DraftStart } from "@/lib/grow/extras-form"
 import { formatCurrency } from "@/lib/utils"
 import { GrowSection, Warning } from "./data-note"
 import { AddOption, keyOf, MainProducts, mainNames, OfferDetails, OfferReview, optionOf, useOffer } from "./offer-fields"
 
-/** What the lowest spend means for buyers and for the profit. */
+/** What the lowest spend means for the profit. A loss is an error, shown above the review button. */
 function SpendCheck({ draft, catalog }: { draft: Draft; catalog: ExtrasCatalog }) {
-  const { minSpend, mainItemIds, extras } = draft
-  if (!minSpend) return null
-  const mains = catalog.listings.filter((listing) => mainItemIds.includes(listing.itemId) && listing.price !== null)
   const order = smallestOrder(draft, catalog)
+  if (!order || order.left < 0) return null
+  const { basket, left, withAd } = order
   return (
     <div className="num space-y-2 text-[14px]">
-      {mains.map(({ itemId, label, price }) => {
-        const units = unitsNeeded(minSpend, price!)
-        return (
-          <p key={itemId}>
-            {label}: {units === 1 ? "1 is enough" : `buyers need at least ${units}`}.
+      <p>
+        At today’s prices, an order with the gift leaves at least about <strong>{formatCurrency(left)}</strong>, for {basket}.
+      </p>
+      {withAd &&
+        (withAd.left < 0 ? (
+          <Warning>
+            When an ad brought the order, {withAd.basket} loses about {formatCurrency(-withAd.left)}.
+          </Warning>
+        ) : (
+          <p>
+            When an ad brought the order, at least about <strong>{formatCurrency(withAd.left)}</strong>
+            {withAd.basket !== basket && <> ({withAd.basket})</>}.
           </p>
-        )
-      })}
-      {order && order.left >= 0 && (
-        <p>
-          The smallest order, {order.units} x {order.label}, leaves about <strong>{formatCurrency(order.left)}</strong> after the gift
-          {order.afterAds !== null && order.afterAds >= 0 && <>, or {formatCurrency(order.afterAds)} when an ad brought it</>}.
-        </p>
-      )}
-      {order && order.left >= 0 && order.afterAds !== null && order.afterAds < 0 && (
-        <Warning>An order like that loses about {formatCurrency(-order.afterAds)} when an ad brought it.</Warning>
-      )}
-      {!order && mains.length > 0 && extras.length > 0 && <p>The profit is unknown, because a product cost is missing.</p>}
+        ))}
     </div>
   )
 }

@@ -16,6 +16,10 @@ const PRICE_STEP = 1_000
 /** With fewer than this left, an offer sells out before it teaches anything. */
 const MIN_SUGGESTED_STOCK = 20
 const SPEND_STEP = 100_000
+/** Far above any order so far, so more is a typing mistake. */
+const MAX_SPEND = 20_000_000
+/** Prices are compared in steps of at least this much rupiah, to keep the sums short. */
+const MIN_MONEY_STEP = 100
 
 export type ExtraOption = {
   itemId: number
@@ -38,8 +42,13 @@ export type ExtraOption = {
 export type ExtrasCatalog = {
   /** What Shopee may keep from an order, as a share of its price. */
   feeRate: number
-  /** `price` is the cheapest single product; null when a listing only sells kits. */
-  listings: { itemId: number; label: string; price: number | null }[]
+  /** Rupiah for each order. */
+  packagingCost: number
+  /**
+   * `price` is the cheapest single product; null when a listing only sells kits.
+   * `hasUnlinked` means it also sells options that no product is linked to.
+   */
+  listings: { itemId: number; label: string; price: number | null; hasUnlinked: boolean }[]
   options: ExtraOption[]
 }
 
@@ -53,7 +62,7 @@ export type Draft = {
   perOrder: number
   /** What a buyer must spend on the main products to get a gift. Null makes it a checkout extra. */
   minSpend: number | null
-  /** Null means as soon as Shopee allows. */
+  /** Null means as soon as Shopee allows. In the form, "" is a date not picked yet. */
   startAt: string | null
   endAt: string
 }
@@ -108,44 +117,82 @@ function checkExtra(extra: Draft["extras"][number], isGift: boolean, catalog: Ex
   return null
 }
 
-/** How many of a product reach the lowest spend. */
-export const unitsNeeded = (minSpend: number, price: number) => Math.ceil(minSpend / price)
-
-export type SmallestOrder = {
-  label: string
-  units: number
-  /** What is left after the fee, the product costs and the gift. */
-  left: number
-  /** The same, less what an ad order costs; null when that is unknown. */
-  afterAds: number | null
+/** An order with the gift, and what is left of it after the fee, all costs and the gift. */
+type GiftOrder = { basket: string; left: number }
+export type SmallestOrder = GiftOrder & {
+  /** The worst order that an ad brought; null when no ad cost is known. */
+  withAd: GiftOrder | null
 }
 
-/** The order that only just gets the gift and earns the least. Null when a cost is unknown. */
-export function smallestOrder({ mainItemIds, extras, minSpend }: Pick<Draft, "mainItemIds" | "extras" | "minSpend">, catalog: ExtrasCatalog): SmallestOrder | null {
-  const giftCosts = extras.map((extra) => findOption(extra, catalog)?.cost ?? null)
-  const options = catalog.options.filter((option) => mainItemIds.includes(option.itemId))
-  if (!minSpend || minSpend < 0 || giftCosts.length === 0 || giftCosts.includes(null)) return null
-  if (options.some((option) => option.cost === null)) return null
-  const gift = Math.max(...giftCosts.map(Number))
-  const keep = 1 - catalog.feeRate
-  const orders = options.map(({ label, price, cost, withAds }) => {
-    const units = unitsNeeded(minSpend, price)
-    const left = units * (price * keep - cost!) - gift
-    const adCost = withAds === null ? null : Math.max(0, withAds * keep - cost!)
-    return { label, units, left: Math.round(left), afterAds: adCost === null ? null : Math.round(left - adCost) }
-  })
-  return orders.sort((a, b) => a.left - b.left)[0] ?? null
+function commonStep(prices: number[]): number {
+  const divide = (a: number, b: number): number => (b === 0 ? a : divide(b, a % b))
+  return Math.max(MIN_MONEY_STEP, prices.reduce(divide))
 }
 
-function checkGift(draft: Draft, catalog: ExtrasCatalog): string[] {
-  const errors: string[] = []
-  if (!Number.isSafeInteger(draft.minSpend) || draft.minSpend! < 1) errors.push("Enter the lowest spend, in whole rupiah.")
-  if (draft.perOrder !== 1) errors.push("A buyer gets one gift per order.")
-  const order = smallestOrder(draft, catalog)
-  if (errors.length === 0 && order && order.left < 0) {
-    errors.push(`An order of ${order.units} x ${order.label} loses money with this gift. Raise the lowest spend or pick a cheaper gift.`)
+/** The order that gets the gift and earns the least, also as a mix of products. Null when a cost is unknown. */
+export function smallestOrder(
+  { mainItemIds, extras, minSpend }: Pick<Draft, "mainItemIds" | "extras" | "minSpend">,
+  { options, feeRate, packagingCost }: ExtrasCatalog
+): SmallestOrder | null {
+  const giftCosts = extras.map((extra) => options.find((row) => row.itemId === extra.itemId && row.modelId === extra.modelId)?.cost ?? null)
+  const mains = options.filter((option) => mainItemIds.includes(option.itemId))
+  if (!minSpend || !(minSpend > 0 && minSpend <= MAX_SPEND) || mains.length === 0 || giftCosts.length === 0) return null
+  if (giftCosts.includes(null) || mains.some((option) => option.cost === null || option.price <= 0)) return null
+
+  const keep = 1 - feeRate
+  const step = commonStep(mains.map((option) => option.price))
+  const goods = mains.map(({ label, price, cost, withAds }) => ({
+    label,
+    steps: Math.ceil(price / step),
+    earns: price * keep - cost!,
+    adCost: withAds === null ? null : Math.max(0, withAds * keep - cost! - packagingCost),
+  }))
+  // least[n] is the least that products worth n steps or more can earn, and last[n] the product that gets there.
+  const goal = Math.ceil(minSpend / step)
+  const least = new Float64Array(goal + 1)
+  const last = new Int32Array(goal + 1)
+  const before = (n: number, good: number) => Math.max(0, n - goods[good].steps)
+  for (let n = 1; n <= goal; n++) {
+    least[n] = Infinity
+    for (let i = 0; i < goods.length; i++) {
+      const earns = goods[i].earns + least[before(n, i)]
+      if (earns < least[n]) {
+        least[n] = earns
+        last[n] = i
+      }
+    }
   }
-  return errors
+
+  const extraCost = Math.max(...giftCosts.map(Number)) + packagingCost
+  const order = (first: number, earns: number): GiftOrder => {
+    const units = new Map([[first, 1]])
+    for (let n = before(goal, first); n > 0; n = before(n, last[n])) units.set(last[n], (units.get(last[n]) ?? 0) + 1)
+    const basket = [...units]
+      .sort(([a], [b]) => goods[b].steps - goods[a].steps)
+      .map(([good, count]) => `${count} x ${goods[good].label}`)
+      .join(" and ")
+    return { basket, left: Math.round(earns - extraCost) }
+  }
+  const advertised = goods
+    .flatMap(({ earns, adCost }, i) => (adCost === null ? [] : [{ i, earns: earns - adCost + least[before(goal, i)] }]))
+    .sort((a, b) => a.earns - b.earns)[0]
+  return { ...order(last[goal], least[goal]), withAd: advertised ? order(advertised.i, advertised.earns) : null }
+}
+
+function checkGift(draft: Pick<Draft, "mainItemIds" | "extras" | "minSpend">, catalog: ExtrasCatalog): string[] {
+  const minSpend = draft.minSpend!
+  if (!Number.isSafeInteger(minSpend) || minSpend < 1) return ["Enter the lowest spend, in whole rupiah."]
+  if (minSpend > MAX_SPEND) return [`The lowest spend cannot be more than ${formatCurrency(MAX_SPEND)}.`]
+  const unlinked = catalog.listings.find((row) => row.hasUnlinked && draft.mainItemIds.includes(row.itemId))
+  if (unlinked) return [`${unlinked.label} has options that are not linked to a product, so the profit is unknown. Link them in Settings first.`]
+  const unknown = catalog.options.find((row) => row.cost === null && draft.mainItemIds.includes(row.itemId))
+  if (unknown) return [`${unknown.label} has no product cost, so the profit of this deal is unknown. Add it in Products first.`]
+  const order = smallestOrder(draft, catalog)
+  if (!order || order.left >= 0) return []
+  return [
+    `An order of ${order.basket} loses money with this gift: about ${formatCurrency(-order.left)}. ` +
+      "Raise the lowest spend or pick a cheaper gift.",
+  ]
 }
 
 /** Everything that stops an offer from being sent. The form and the server both use it. */
@@ -174,9 +221,12 @@ export function checkDraft(draft: Draft, catalog: ExtrasCatalog, open: OpenOffer
   const both = draft.mainItemIds.find((id) => draft.extras.some((extra) => extra.itemId === id))
   if (both !== undefined) errors.push(`${listingName(both)} cannot be a main product and ${isGift ? "a gift" : "an extra"} in the same offer.`)
 
-  if (isGift) errors.push(...checkGift(draft, catalog))
-  else if (!(draft.perOrder >= 1 && draft.perOrder <= 100)) errors.push("Extras per order must be 1 to 100.")
+  if (isGift) {
+    errors.push(...checkGift(draft, catalog))
+    if (draft.perOrder !== 1) errors.push("A buyer gets one gift per order.")
+  } else if (!(draft.perOrder >= 1 && draft.perOrder <= 100)) errors.push("Extras per order must be 1 to 100.")
 
+  if (draft.startAt === "" || draft.endAt === "") return [...errors, "Pick the dates."]
   const start = resolveStart(draft.startAt, now).getTime()
   const end = Date.parse(draft.endAt)
   if (start < now.getTime() + HOUR) errors.push("Shopee needs the start to be at least 1 hour from now.")
@@ -234,8 +284,7 @@ export function suggestGift(catalog: ExtrasCatalog, busy: ReadonlySet<number>): 
     extras: [{ itemId: gift.itemId, modelId: gift.modelId, price: 0 }],
     minSpend: Math.floor(main.price! / SPEND_STEP) * SPEND_STEP || main.price!,
   }
-  const order = smallestOrder(suggestion, catalog)
-  return order && order.left >= 0 ? suggestion : null
+  return checkGift(suggestion, catalog).length === 0 ? suggestion : null
 }
 
 /** A first offer to start from: the dearest product, with the single product there is most of. */
@@ -255,7 +304,7 @@ export function suggestOffer(catalog: ExtrasCatalog): Pick<Draft, "mainItemIds" 
 
 export type SoldLine = { orderId: string; itemId: number; modelId: number; isExtra: boolean; quantity: number; price: number }
 export type ExtrasResult = {
-  /** Orders with the main product while the offer ran. */
+  /** Orders with the main product while the offer ran. For a gift, only those that spent enough. */
   mainOrders: number
   /** Those that took an extra. */
   takenOrders: number
@@ -263,26 +312,28 @@ export type ExtrasResult = {
   profit: number
 }
 
-/** `orders` says whether an order counts as a sale, and Shopee's share of it when known. */
+/** `orders` says whether an order counts as a sale, and Shopee's share of it when known. `minSpend` is 0 for extras. */
 export function summarizeExtras(
   extras: { itemId: number; modelId: number; cost: number }[],
   lines: SoldLine[],
   orders: ReadonlyMap<string, { counts: boolean; feeShare: number | null }>,
-  feeRate: number
+  feeRate: number,
+  minSpend = 0
 ): ExtrasResult {
-  const all = new Set<string>()
+  const spent = new Map<string, number>()
   const taken = new Set<string>()
   let units = 0
   let profit = 0
   for (const line of lines) {
     const order = orders.get(line.orderId)
     if (!order?.counts) continue
-    all.add(line.orderId)
+    spent.set(line.orderId, (spent.get(line.orderId) ?? 0) + (line.isExtra ? 0 : line.price * line.quantity))
     if (!line.isExtra) continue
     taken.add(line.orderId)
     units += line.quantity
     const cost = extras.find((extra) => extra.itemId === line.itemId && extra.modelId === line.modelId)?.cost ?? 0
     profit += line.quantity * (line.price * (1 - (order.feeShare ?? feeRate)) - cost)
   }
-  return { mainOrders: all.size, takenOrders: taken.size, units, profit: Math.round(profit) }
+  const mainOrders = [...spent].filter(([id, amount]) => amount >= minSpend || taken.has(id)).length
+  return { mainOrders, takenOrders: taken.size, units, profit: Math.round(profit) }
 }

@@ -95,6 +95,7 @@ describe("publishOffer", () => {
     ["another main product", (made) => ({ ...made, mainItemIds: [10, 11] })],
     ["another end", (made) => ({ ...made, end: new Date("2027-12-30T00:00:00Z") })],
     ["another limit", (made) => ({ ...made, perOrder: 5 })],
+    ["another limit on the extra itself", (made) => ({ ...made, extras: [{ ...made.extras[0], limit: 50 }] })],
     ["another kind", (made) => ({ ...made, kind: "other" })],
     ["a lowest spend", (made) => ({ ...made, minSpend: 800_000 })],
   ])("removes the deal when it reads back with %s", async (_what, tamper) => {
