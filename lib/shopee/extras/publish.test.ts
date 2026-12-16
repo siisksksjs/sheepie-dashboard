@@ -50,9 +50,9 @@ function shopee({ before = {}, after = {}, existing = [] as [number, Deal][], no
   return { client, deals, calls, ended }
 }
 const deal = (extra: Partial<Deal> = {}): Deal => ({ ...offer, extras: [{ itemId: 20, modelId: 2, price: 179_000, limit: 1 }], ...extra })
-const send = async (fake: ReturnType<typeof shopee>) => {
+const send = async (fake: ReturnType<typeof shopee>, taken = new Set<number>()) => {
   const saved: number[] = []
-  const result = await publishOffer(offer, { client: fake.client, onCreated: async (id) => void saved.push(id) })
+  const result = await publishOffer(offer, { client: fake.client, onCreated: async (id) => void saved.push(id), takenIds: async () => taken })
   return { result, saved }
 }
 
@@ -130,9 +130,30 @@ describe("publishOffer", () => {
     expect((await send(stuck)).result).toMatchObject({ state: "unclear", dealId: 77 })
   })
 
+  it("keeps the ID when the removal failed, even if Shopee's list does not show the deal yet", async () => {
+    const fake = shopee({ before: { read: timeout(), delete: timeout() } })
+    fake.client.listOpenDeals = async () => []
+    expect((await send(fake)).result).toMatchObject({ state: "unclear", dealId: 77 })
+    expect(fake.deals.size).toBe(1)
+  })
+
+  it("does not remove a deal that another offer made at the same moment", async () => {
+    const fake = shopee({ before: { create: timeout() } })
+    let asked = 0
+    fake.client.listOpenDeals = async () => (++asked > 1 ? [{ dealId: 90, name: offer.name, start: offer.start, end: offer.end }] : [])
+    fake.deals.set(90, deal())
+    expect((await send(fake, new Set([90]))).result.state).toBe("failed")
+    expect([...fake.deals.keys()]).toEqual([90])
+  })
+
+  it("says something useful when Shopee gives a code without words", async () => {
+    const fake = shopee({ before: { create: new ShopeeApiError("error_param", "Shopee API /x: error_param -") } })
+    expect((await send(fake)).result.message).toBe("Shopee said: error_param")
+  })
+
   it("removes the deal when its ID cannot be saved", async () => {
     const fake = shopee()
-    const result = await publishOffer(offer, { client: fake.client, onCreated: async () => Promise.reject(new Error("database is down")) })
+    const result = await publishOffer(offer, { client: fake.client, onCreated: async () => Promise.reject(new Error("database is down")), takenIds: async () => new Set() })
     expect(result.state).toBe("failed")
     expect(fake.deals.size).toBe(0)
   })
@@ -144,7 +165,7 @@ describe("publishOffer", () => {
 })
 
 describe("stopOffer", () => {
-  const stop = (fake: ReturnType<typeof shopee>, dealId: number | null = 77) => stopOffer({ dealId, name: offer.name, start: offer.start }, { client: fake.client, now: () => NOW })
+  const stop = (fake: ReturnType<typeof shopee>, dealId: number | null = 77, taken = new Set<number>()) => stopOffer({ dealId, name: offer.name, start: offer.start }, { client: fake.client, now: () => NOW, takenIds: async () => taken })
 
   it("deletes one that has not started", async () => {
     const fake = shopee({ existing: [[77, deal()]] })
@@ -154,7 +175,7 @@ describe("stopOffer", () => {
 
   it("ends one that is running", async () => {
     const fake = shopee({ existing: [[77, deal({ start: new Date("2026-12-16T06:00:00Z") })]] })
-    await stopOffer({ dealId: 77, name: offer.name, start: new Date("2026-12-16T06:00:00Z") }, { client: fake.client, now: () => NOW })
+    await stopOffer({ dealId: 77, name: offer.name, start: new Date("2026-12-16T06:00:00Z") }, { client: fake.client, now: () => NOW, takenIds: async () => new Set() })
     expect(fake.ended).toEqual([77])
   })
 
@@ -179,5 +200,11 @@ describe("stopOffer", () => {
     await stop(fake, null)
     expect([...fake.deals.keys()]).toEqual([78])
     await expect(stop(fake, null)).resolves.toBeUndefined()
+  })
+
+  it("leaves another offer with the same name and start alone", async () => {
+    const fake = shopee({ existing: [[77, deal()]] })
+    await stop(fake, null, new Set([77]))
+    expect([...fake.deals.keys()]).toEqual([77])
   })
 })

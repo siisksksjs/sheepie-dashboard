@@ -43,6 +43,7 @@ function setup({ open = [] as OpenOffer[], offers = [] as StoredOffer[], connect
     get: async (id) => saved.get(id) ?? null,
     update: async (id, change) => void saved.set(id, { ...saved.get(id)!, ...change }),
     log: async (offerId, who, what) => void log.push([offerId, who, what]),
+    dealIds: async () => [...saved.values()].flatMap((offer) => offer.dealId ?? []),
     saveSettings: async (settings) => void calls.push(`settings ${settings.feeRate} ${settings.packagingCost}`),
   }
   const deps = { store, connect: async () => (connected ? client : null), load: async () => ({ catalog, open }), now: () => NOW }
@@ -131,6 +132,11 @@ describe("stopSavedOffer", () => {
     const result = await stopSavedOffer(offer().id, WHO, { ...deps, connect: async () => broken })
     expect(result).toMatchObject({ success: false, error: expect.stringMatching(/not stopped/) })
     expect(saved.get(offer().id)!.state).toBe("live")
+  })
+
+  it("points to Seller Centre when the connection is broken, so a deal can always be stopped", async () => {
+    const { deps } = setup({ offers: [offer()], connected: false })
+    expect(await stopSavedOffer(offer().id, WHO, deps)).toMatchObject({ success: false, error: expect.stringMatching(/Seller Centre/) })
   })
 
   it("does not know other offers", async () => {

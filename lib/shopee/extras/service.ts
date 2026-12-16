@@ -27,6 +27,8 @@ export interface ExtrasStore {
   add(offer: StoredOffer): Promise<boolean>
   get(id: string): Promise<StoredOffer | null>
   update(id: string, change: OfferChange): Promise<void>
+  /** The Shopee deals of all saved offers. */
+  dealIds(): Promise<number[]>
   /** `offerId` is null for a change of the settings. */
   log(offerId: string | null, who: string, what: string): Promise<void>
   saveSettings(settings: GrowSettings): Promise<void>
@@ -76,7 +78,7 @@ export async function approveOffer(input: unknown, who: string, deps: ServiceDep
 
   const result = await publishOffer(
     { ...draft, start: new Date(offer.startAt), end: new Date(offer.endAt) },
-    { client, onCreated: (dealId) => deps.store.update(offer.id, { dealId }) }
+    { client, onCreated: (dealId) => deps.store.update(offer.id, { dealId }), takenIds: async () => new Set(await deps.store.dealIds()) }
   )
   await deps.store.update(offer.id, result)
   if (result.state === "live") {
@@ -95,9 +97,12 @@ export async function stopSavedOffer(id: unknown, who: string, deps: ServiceDeps
   if (status === "sending") return failed("This offer is still being sent. Try again in a few minutes.")
   if (status !== "running" && status !== "scheduled" && status !== "unclear") return failed("This offer is already over.")
   const client = await deps.connect()
-  if (!client) return failed(NO_CONNECTION)
+  if (!client) return failed("The offer is not stopped: there is no connection to Shopee right now. Stop it in Seller Centre.")
   try {
-    await stopOffer({ dealId: offer.dealId, name: offer.name, start: new Date(offer.startAt) }, { client, now: deps.now })
+    await stopOffer(
+      { dealId: offer.dealId, name: offer.name, start: new Date(offer.startAt) },
+      { client, now: deps.now, takenIds: async () => new Set(await deps.store.dealIds()) }
+    )
   } catch (error) {
     return failed(`The offer is not stopped. ${explain(error)} Try again, or stop it in Seller Centre.`)
   }

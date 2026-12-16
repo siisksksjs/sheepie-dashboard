@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { sendMorningDigest, sendPaceAlerts } from "./alerts"
+import { sendMorningDigest, sendPaceAlerts, sendUnclearOffers } from "./alerts"
 import { addDays } from "./dates"
 import { fakeSupabase } from "./test-helpers"
 
@@ -276,5 +276,32 @@ describe("offers in the morning email", () => {
     delete (tables as Record<string, unknown>).shopee_model_prices
     expect((await sendMorningDigest(deps)).items).toBe(2)
     expect(emails[0].html).toContain("Prices and discounts: ")
+  })
+})
+
+describe("sendUnclearOffers", () => {
+  const offer = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, name: `Offer <${id}>`, state: "unclear", created_at: "2026-12-15T07:00:00Z", start_at: "2026-12-15T08:05:00Z", end_at: "2026-12-30T00:00:00Z", ...extra,
+  })
+
+  it("emails about offers nobody can be sure of, before they start", async () => {
+    const { deps, emails, later } = setup({
+      shopee_extras_offers: [
+        offer("a"),
+        offer("cut-off", { state: "sending", created_at: "2026-12-15T07:10:00Z" }),
+        offer("busy", { state: "sending", created_at: "2026-12-15T07:19:00Z" }),
+        offer("fine", { state: "live" }),
+        offer("over", { end_at: "2026-12-15T07:00:00Z" }),
+      ],
+    })
+    expect(await sendUnclearOffers(deps)).toEqual({ sent: ["extras_unclear:a", "extras_unclear:cut-off"] })
+    expect(emails[0].subject).toBe("Sheepie: check the offer Offer <a> in Shopee")
+    expect(emails[0].html).toContain("Offer &lt;a&gt;")
+    expect(emails[0].html).toContain("15 Dec, 15:05")
+    expect(emails[0].html).toContain("tab=offers")
+    later(0.01)
+    expect(await sendUnclearOffers(deps)).toEqual({ sent: [] })
+    later(25)
+    expect((await sendUnclearOffers(deps)).sent).toContain("extras_unclear:a")
   })
 })

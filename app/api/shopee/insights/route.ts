@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server"
 
-import { sendMorningDigest, sendPaceAlerts } from "@/lib/grow/alerts"
+import { sendMorningDigest, sendPaceAlerts, sendUnclearOffers } from "@/lib/grow/alerts"
 import { sendSafely } from "@/lib/shopee/alerts"
 import { createInsightJobDeps } from "@/lib/shopee/insights/deps"
 import { runInsightJob, type InsightJob } from "@/lib/shopee/insights/run"
@@ -37,6 +37,8 @@ export async function POST(request: NextRequest) {
     if (job === "digest") {
       return NextResponse.json({ job, ...(await sendMorningDigest(alertDeps)) }, { headers: NO_STORE })
     }
+    // First, because Shopee being down is when an offer gets stuck halfway.
+    if (job === "ads_hourly") await sendSafely("Unclear offer alert failed", () => sendUnclearOffers(alertDeps))
     const result = await runInsightJob(job as InsightJob, createInsightJobDeps())
     if (job === "ads_hourly" && result.parts.every((part) => part.status === "ok")) {
       await sendSafely("Shopee pace alert failed", () => sendPaceAlerts(alertDeps))

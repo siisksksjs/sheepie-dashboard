@@ -31,6 +31,17 @@ const discount = {
   prices: [{ itemId: 10, modelId: 1, price: 218_000 }],
 }
 
+describe("offer windows", () => {
+  it("ends when the offer was stopped or was over, whichever came first", async () => {
+    const row = { id: "a", deal_id: "77", start_at: "2026-12-10T00:00:00Z", end_at: "2026-12-20T00:00:00Z", stopped_at: null as string | null, main_items: [{ itemId: 10 }] }
+    const data = [row, { ...row, id: "b", stopped_at: "2026-12-12T00:00:00Z" }, { ...row, id: "c", stopped_at: "2026-12-25T00:00:00Z" }]
+    const supabase = { from: () => ({ select: () => ({ not: () => ({ order: async () => ({ data, error: null }) }) }) }) }
+    const windows = await createInsightsStore(supabase as unknown as SupabaseClient).offerWindows()
+    expect(windows.map(({ id, until }) => [id, until.toISOString().slice(0, 10)])).toEqual([["a", "2026-12-20"], ["b", "2026-12-12"], ["c", "2026-12-20"]])
+    expect(windows[0]).toMatchObject({ dealId: 77, mainItemIds: [10] })
+  })
+})
+
 describe("the latest reading of prices and discounts", () => {
   const read_at = "2026-12-15T22:31:00.000Z"
 

@@ -31,7 +31,8 @@ function isRefusal(error: unknown): error is ShopeeApiError {
 export function explain(error: unknown): string {
   if (error instanceof OfferProblem) return error.message
   if (!isRefusal(error)) return "The connection to Shopee failed before the offer was complete."
-  const said = error.message.slice(error.message.indexOf(" - ") + 3).replace(/https?:\/\/\S+/g, "[address]").trim()
+  const at = error.message.indexOf(" - ")
+  const said = at < 0 ? "" : error.message.slice(at + 3).replace(/https?:\/\/\S+/g, "[address]").trim()
   return `Shopee said: ${said || error.code}`
 }
 
@@ -61,7 +62,7 @@ async function refuseOverlap(offer: OfferToSend, open: OpenDeal[], client: Extra
 
 /**
  * Takes a deal off Shopee: deleted before it starts, ended after. Trying both
- * covers a deal that starts right now. Resolves only when it is really gone.
+ * covers a deal that starts right now. Resolves only when Shopee did one of them.
  */
 async function removeDeal(dealId: number, started: boolean, client: ExtrasClient): Promise<void> {
   const ways = started ? [client.endDeal, client.deleteDeal] : [client.deleteDeal, client.endDeal]
@@ -73,20 +74,26 @@ async function removeDeal(dealId: number, started: boolean, client: ExtrasClient
       problem ??= error
     }
   }
-  if ((await client.listOpenDeals()).some((deal) => deal.dealId === dealId)) throw problem
+  throw problem
 }
 
 const isSame = (deal: OpenDeal, offer: { name: string; start: Date }) =>
   deal.name === offer.name && Math.floor(deal.start.getTime() / 1000) === Math.floor(offer.start.getTime() / 1000)
 
+/** The deal of an offer whose ID was never saved. Deals of other saved offers are not candidates. */
+async function findDeal(offer: { name: string; start: Date }, client: ExtrasClient, taken: ReadonlySet<number>): Promise<number | null> {
+  return (await client.listOpenDeals()).find((deal) => !taken.has(deal.dealId) && isSame(deal, offer))?.dealId ?? null
+}
+
 /**
  * Puts an offer on Shopee and reads it back. Anything that is not exactly as
  * approved is taken off again before it can start. `onCreated` must save the
- * deal's ID, so it can still be found if this is cut off.
+ * deal's ID, so it can still be found if this is cut off. `takenIds` are the
+ * deals that belong to other saved offers.
  */
 export async function publishOffer(
   offer: OfferToSend,
-  { client, onCreated }: { client: ExtrasClient; onCreated: (dealId: number) => Promise<void> }
+  { client, onCreated, takenIds }: { client: ExtrasClient; onCreated: (dealId: number) => Promise<void>; takenIds: () => Promise<Set<number>> }
 ): Promise<SendResult> {
   let before: OpenDeal[]
   try {
@@ -110,11 +117,11 @@ export async function publishOffer(
     if (dealId === null && isRefusal(error)) return { state: "failed", dealId: null, message }
     try {
       // Without an answer, the deal may still have been made.
-      const known = new Set(before.map((deal) => deal.dealId))
-      dealId ??= (await client.listOpenDeals()).find((deal) => !known.has(deal.dealId) && isSame(deal, offer))?.dealId ?? null
+      dealId ??= await findDeal(offer, client, new Set([...before.map((deal) => deal.dealId), ...(await takenIds())]))
       if (dealId !== null) await removeDeal(dealId, false, client)
       return { state: "failed", dealId: null, message }
     } catch {
+      // Never "failed" here: that would drop the ID and the Stop button of a deal that may start.
       return { state: "unclear", dealId, message: `${message} It may still be on Shopee.` }
     }
   }
@@ -123,8 +130,14 @@ export async function publishOffer(
 /** Resolves when the offer is off Shopee, also when it was never there. */
 export async function stopOffer(
   offer: { dealId: number | null; name: string; start: Date },
-  { client, now }: { client: ExtrasClient; now: () => Date }
+  { client, now, takenIds }: { client: ExtrasClient; now: () => Date; takenIds: () => Promise<Set<number>> }
 ): Promise<void> {
-  const dealId = offer.dealId ?? (await client.listOpenDeals()).find((deal) => isSame(deal, offer))?.dealId
-  if (dealId !== undefined) await removeDeal(dealId, offer.start <= now(), client)
+  const dealId = offer.dealId ?? (await findDeal(offer, client, await takenIds()))
+  if (dealId === null) return
+  try {
+    await removeDeal(dealId, offer.start <= now(), client)
+  } catch (problem) {
+    // Someone may have stopped it in Seller Centre already.
+    if ((await client.listOpenDeals()).some((deal) => deal.dealId === dealId)) throw problem
+  }
 }

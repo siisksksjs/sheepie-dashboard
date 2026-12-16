@@ -78,6 +78,12 @@ export function createExtrasStore(supabase: SupabaseClient): ExtrasStore {
       check("update", error)
     },
 
+    async dealIds() {
+      const { data, error } = await supabase.from(OFFERS).select("deal_id").not("deal_id", "is", null)
+      check("dealIds", error)
+      return (data ?? []).map((row) => Number(row.deal_id))
+    },
+
     async log(offerId, who, what) {
       const { error } = await supabase.from("shopee_extras_log").insert({ offer_id: offerId, who, what })
       check("log", error)

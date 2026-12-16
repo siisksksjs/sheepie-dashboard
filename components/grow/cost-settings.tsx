@@ -30,9 +30,11 @@ export function CostSettings({ feeRate, packagingCost }: GrowSettings) {
   function save(event: FormEvent) {
     event.preventDefault()
     startSaving(async () => {
-      const result = await saveGrowSettings({ feePercent: Number(fee.replace(",", ".")), packagingCost: parseRupiah(packaging) })
-      if (!result.success) {
-        toast.error(result.error)
+      const result = await saveGrowSettings({ feePercent: Number(fee.replace(",", ".")), packagingCost: parseRupiah(packaging) }).catch(
+        () => null
+      )
+      if (!result?.success) {
+        toast.error(result?.error ?? "No answer came back. Try again.")
         return
       }
       toast.success(result.message)
@@ -51,7 +53,7 @@ export function CostSettings({ feeRate, packagingCost }: GrowSettings) {
         <form onSubmit={save} className="grid gap-5">
           <DialogHeader>
             <DialogTitle>Costs per order</DialogTitle>
-            <DialogDescription>All safe prices use these.</DialogDescription>
+            <DialogDescription>The fee counts for every safe price. Packaging only counts for ad orders.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
             <Label htmlFor="cost-fee">Shopee fee (%)</Label>

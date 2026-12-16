@@ -13,11 +13,11 @@ export function StopExtras({ id, name }: { id: string; name: string }) {
 
   function stop() {
     startStopping(async () => {
-      const result = await stopExtras(id)
-      if (result.success) {
+      const result = await stopExtras(id).catch(() => null)
+      if (result?.success) {
         toast.success(result.message)
         setOpen(false)
-      } else toast.error(result.error)
+      } else toast.error(result?.error ?? "No answer came back. Reload the page to see if it stopped, or look in Seller Centre.")
     })
   }
 

@@ -3,7 +3,8 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { escapeHtml, sendDashboardEmail } from "@/lib/shopee/alerts"
 import { checkAdConversion } from "./conversion"
 import { addDays, jakartaDate, jakartaHour } from "./dates"
-import { formatPercent } from "./format"
+import { offerStatus, type OfferState } from "./extras"
+import { formatMoment, formatPercent } from "./format"
 import {
   loadCampaignAdDays,
   loadCampaigns,
@@ -24,6 +25,7 @@ const LOW_STARS = 3
 const REVIEW_NEWS_DAYS = 3
 const CONVERSION_QUIET_HOURS = 14 * 24
 const BALANCE_QUIET_HOURS = 24
+const UNCLEAR_OFFER_QUIET_HOURS = 24
 const DAILY_PARTS = ["ads", "listings", "reviews", "buyers", "offers", "extras"]
 const PART_LABELS: Record<string, string> = {
   ads: "Ads",
@@ -65,6 +67,24 @@ async function releasingOnFailure(supabase: SupabaseClient, keys: () => string[]
     if (error) console.error(`Grow alert claims could not be released: ${error.message}`)
     throw sendError
   }
+}
+
+/** One email for each, so that one that cannot be sent does not hold up the others. */
+async function sendEach(due: (Claim & Email)[], deps: AlertDeps): Promise<{ sent: string[] }> {
+  const { supabase } = deps
+  const sent: string[] = []
+  const errors: unknown[] = []
+  for (const { key, quietHours, subject, html } of due) {
+    if (!(await claim(supabase, { key, quietHours }))) continue
+    try {
+      await releasingOnFailure(supabase, () => [key], () => sendDashboardEmail({ subject, html }, deps))
+      sent.push(key)
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length > 0) throw errors[0]
+  return { sent }
 }
 
 /** Emails straight away when the ad balance is low or a campaign used its budget early. */
@@ -117,19 +137,37 @@ export async function sendPaceAlerts(deps: AlertDeps): Promise<{ sent: string[] 
     })
   }
 
-  const sent: string[] = []
-  const errors: unknown[] = []
-  for (const { key, quietHours, subject, html } of due) {
-    if (!(await claim(supabase, { key, quietHours }))) continue
-    try {
-      await releasingOnFailure(supabase, () => [key], () => sendDashboardEmail({ subject, html }, deps))
-      sent.push(key)
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  if (errors.length > 0) throw errors[0]
-  return { sent }
+  return sendEach(due, deps)
+}
+
+/**
+ * Emails about checkout extras that may be half on Shopee. A new offer starts an
+ * hour after it is sent at the earliest, so the hourly run is in time to stop it.
+ */
+export async function sendUnclearOffers(deps: AlertDeps): Promise<{ sent: string[] }> {
+  const now = deps.now()
+  const rows = must(
+    await deps.supabase
+      .from("shopee_extras_offers")
+      .select("id, name, state, created_at, start_at, end_at")
+      .in("state", ["sending", "unclear"])
+      .gt("end_at", now.toISOString())
+      .order("created_at")
+  ) as { id: string; name: string; state: OfferState; created_at: string; start_at: string; end_at: string }[]
+  const unclear = rows.filter(
+    (row) => offerStatus({ state: row.state, startAt: row.start_at, endAt: row.end_at, createdAt: row.created_at }, now) === "unclear"
+  )
+  return sendEach(
+    unclear.map((row) => ({
+      key: `extras_unclear:${row.id}`,
+      quietHours: UNCLEAR_OFFER_QUIET_HOURS,
+      subject: `Sheepie: check the offer ${row.name} in Shopee`,
+      html:
+        `<p>${escapeHtml(row.name)} was not sent to Shopee completely, and it may still start there on ` +
+        `${formatMoment(row.start_at)} with a wrong price. Press Stop offer to clean it up.</p>${link("offers")}`,
+    })),
+    deps
+  )
 }
 
 async function findLowReviews(

@@ -41,6 +41,11 @@ it("reads an offer back as it was saved", async () => {
   expect(await setup().store.get("o1")).toEqual({ ...offer, dealId: 77 })
 })
 
+it("knows which deals belong to saved offers", async () => {
+  const supabase = { from: () => ({ select: () => ({ not: async () => ({ data: [{ deal_id: "77" }, { deal_id: 78 }], error: null }) }) }) }
+  expect(await createExtrasStore(supabase as unknown as SupabaseClient).dealIds()).toEqual([77, 78])
+})
+
 it("changes only what is given", async () => {
   const { sent, store } = setup()
   await store.update("o1", { dealId: 77 })

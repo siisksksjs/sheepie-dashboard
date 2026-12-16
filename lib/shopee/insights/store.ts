@@ -221,7 +221,7 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
         id: row.id as string,
         dealId: Number(row.deal_id),
         from: new Date(row.start_at),
-        until: new Date(row.stopped_at ?? row.end_at),
+        until: new Date(Math.min(Date.parse(row.end_at), Date.parse(row.stopped_at ?? row.end_at))),
         mainItemIds: (row.main_items as { itemId: number }[]).map((item) => Number(item.itemId)),
       }))
     },
