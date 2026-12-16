@@ -36,7 +36,7 @@ function ExtraRow({
   const tooLow = lowest !== null && extra.price > 0 && extra.price < lowest
   const shown = extra.price === 0 ? "" : typing ? String(extra.price) : extra.price.toLocaleString("id-ID")
   return (
-    <li className="grid gap-3 py-4 first:pt-0 last:pb-0 sm:grid-cols-[1fr_190px_auto] sm:items-start">
+    <li className="grid grid-cols-[1fr_auto] items-start gap-3 py-4 first:pt-0 last:pb-0 sm:grid-cols-[1fr_190px_auto]">
       <div className="min-w-0">
         <h3 className="break-words font-body text-[14.5px] font-bold leading-snug">{label}</h3>
         <p className="num mt-0.5 text-[13px] text-muted-foreground">
@@ -44,7 +44,7 @@ function ExtraRow({
           {counted !== null && <>, {counted} in stock</>}
         </p>
       </div>
-      <div className="grid gap-1.5">
+      <div className="order-last col-span-2 grid gap-1.5 sm:order-none sm:col-span-1">
         <Label htmlFor={id}>Price as an extra (Rp)</Label>
         <Input
           id={id}
@@ -73,7 +73,7 @@ function ExtraRow({
           )}
         </p>
       </div>
-      <Button type="button" variant="ghost" size="icon" onClick={onRemove} aria-label={`Remove ${label}`} className="justify-self-start sm:mt-5">
+      <Button type="button" variant="ghost" size="icon" onClick={onRemove} aria-label={`Remove ${label}`} className="sm:mt-5">
         <X className="size-4" aria-hidden />
       </Button>
     </li>
@@ -93,7 +93,7 @@ function AddExtra({ options, onAdd }: { options: ExtraOption[]; onAdd: (option: 
       <SelectTrigger aria-label="Add an extra" className="sm:w-[280px]">
         <SelectValue placeholder="Add an extra" />
       </SelectTrigger>
-      <SelectContent>
+      <SelectContent className="max-w-[calc(100vw-2rem)]">
         {listings.map((listing) => (
           <SelectGroup key={listing}>
             <SelectLabel className="pl-2">{listing}</SelectLabel>
