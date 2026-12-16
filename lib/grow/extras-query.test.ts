@@ -10,7 +10,7 @@ const price = (item_id: number, model_id: number, current_price: number, stock =
 const offer = (extra: Record<string, unknown> = {}) => ({
   id: "o1", name: "Pillow + mask", main_items: [{ itemId: 10, label: "Pillow" }],
   extras: [{ itemId: 20, modelId: 2, label: "Apricot", price: 179_000, normalPrice: 218_000, cost: 62_000 }],
-  per_order: 1, start_at: "2026-12-10T00:00:00Z", end_at: "2026-12-30T00:00:00Z", state: "live", deal_id: 77, message: null,
+  per_order: 1, min_spend: null, start_at: "2026-12-10T00:00:00Z", end_at: "2026-12-30T00:00:00Z", state: "live", deal_id: 77, message: null,
   created_at: "2026-12-09T00:00:00Z", stopped_at: null, ...extra,
 })
 
@@ -49,11 +49,23 @@ describe("loadExtras", () => {
       { itemId: 40, label: "Silence Kit", price: null },
     ])
     expect(catalog.options.find((option) => option.modelId === 2)).toEqual({
-      itemId: 20, modelId: 2, label: "LumiCloud Apricot", listing: "LumiCloud eye mask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, counted: 153,
+      itemId: 20, modelId: 2, label: "LumiCloud Apricot", listing: "LumiCloud eye mask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153,
     })
     expect(catalog.options.find((option) => option.modelId === 3)).toMatchObject({ packs: 2, cost: 124_000, counted: 153 })
     expect(catalog.options.find((option) => option.modelId === 4)).toMatchObject({ isKit: true, counted: null })
     expect(suggestion).toEqual({ mainItemIds: [10], extras: [{ itemId: 20, modelId: 2, price: 179_000 }] })
+  })
+
+  it("knows a gift deal from a checkout extra", async () => {
+    const gift = offer({ id: "g1", min_spend: 800_000, extras: [{ itemId: 20, modelId: 2, label: "Apricot", price: 0, normalPrice: 218_000, cost: 62_000 }] })
+    const { offers, catalog } = await load({ shopee_extras_offers: [gift, offer()] })
+    expect(offers.map((row) => [row.id, row.minSpend])).toEqual([["g1", 800_000], ["o1", null]])
+    expect(catalog.feeRate).toBe(0.28)
+  })
+
+  it("suggests a gift only while its products are free", async () => {
+    expect((await load()).giftSuggestion).toEqual({ mainItemIds: [10], extras: [{ itemId: 20, modelId: 2, price: 0 }], minSpend: 800_000 })
+    expect((await load({ shopee_extras_offers: [offer()] })).giftSuggestion).toBeNull()
   })
 
   it("shows how each offer does, newest first, with who did what", async () => {

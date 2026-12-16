@@ -10,10 +10,11 @@ const offer: OfferToSend = {
   start: new Date("2026-12-16T08:05:00Z"),
   end: new Date("2026-12-30T16:59:00Z"),
   perOrder: 1,
+  minSpend: null,
   mainItemIds: [10],
   extras: [{ itemId: 20, modelId: 2, price: 179_000 }],
 }
-type Deal = { name: string; start: Date; end: Date; perOrder: number; mainItemIds: number[]; extras: { itemId: number; modelId: number; price: number; limit: number }[] }
+type Deal = { name: string; start: Date; end: Date; perOrder: number; minSpend: number | null; kind?: "extra" | "gift" | "other"; mainItemIds: number[]; extras: { itemId: number; modelId: number; price: number; limit: number }[] }
 const refusal = (message: string) => new ShopeeApiError("add_on.some_error", `Shopee API /x: add_on.some_error - ${message}`)
 const timeout = () => new TypeError("fetch failed")
 
@@ -32,10 +33,13 @@ function shopee({ before = {}, after = {}, existing = [] as [number, Deal][], no
     return result
   }
   const client: ExtrasClient = {
-    createDeal: ({ name, start, end, perOrder }) => step("create", () => (deals.set(77, { name, start, end, perOrder, mainItemIds: [], extras: [] }), 77)),
+    createDeal: ({ name, start, end, perOrder, minSpend }) => step("create", () => (deals.set(77, { name, start, end, perOrder, minSpend, mainItemIds: [], extras: [] }), 77)),
     addMainItems: (id, items) => step("main", () => void (deals.get(id)!.mainItemIds = items)),
     addExtras: (id, extras) => step("extras", () => void (deals.get(id)!.extras = extras)),
-    readDeal: (id) => step("read", () => ({ ...tamper(deals.get(id)!), isDiscount: true })),
+    readDeal: (id) => step("read", () => {
+      const made = tamper(deals.get(id)!)
+      return { ...made, kind: made.kind ?? (made.minSpend === null ? "extra" as const : "gift" as const) }
+    }),
     listOpenDeals: () => step("list", () => [...deals].filter(([id]) => !ended.includes(id)).map(([dealId, { name, start, end }]) => ({ dealId, name, start, end }))),
     dealItemIds: (id) => step("items", () => [...deals.get(id)!.mainItemIds, ...deals.get(id)!.extras.map((extra) => extra.itemId)]),
     endDeal: (id) => step("end", () => {
@@ -50,9 +54,9 @@ function shopee({ before = {}, after = {}, existing = [] as [number, Deal][], no
   return { client, deals, calls, ended }
 }
 const deal = (extra: Partial<Deal> = {}): Deal => ({ ...offer, extras: [{ itemId: 20, modelId: 2, price: 179_000, limit: 1 }], ...extra })
-const send = async (fake: ReturnType<typeof shopee>, taken = new Set<number>()) => {
+const send = async (fake: ReturnType<typeof shopee>, taken = new Set<number>(), toSend = offer) => {
   const saved: number[] = []
-  const result = await publishOffer(offer, { client: fake.client, onCreated: async (id) => void saved.push(id), takenIds: async () => taken })
+  const result = await publishOffer(toSend, { client: fake.client, onCreated: async (id) => void saved.push(id), takenIds: async () => taken })
   return { result, saved }
 }
 
@@ -91,12 +95,35 @@ describe("publishOffer", () => {
     ["another main product", (made) => ({ ...made, mainItemIds: [10, 11] })],
     ["another end", (made) => ({ ...made, end: new Date("2027-12-30T00:00:00Z") })],
     ["another limit", (made) => ({ ...made, perOrder: 5 })],
+    ["another kind", (made) => ({ ...made, kind: "other" })],
+    ["a lowest spend", (made) => ({ ...made, minSpend: 800_000 })],
   ])("removes the deal when it reads back with %s", async (_what, tamper) => {
     const fake = shopee({ tamper })
     const { result } = await send(fake)
     expect(result.state).toBe("failed")
     expect(result.message).toMatch(/did not save/)
     expect(fake.deals.size).toBe(0)
+  })
+
+  describe("a gift deal", () => {
+    const gift: OfferToSend = { ...offer, minSpend: 800_000, extras: [{ itemId: 30, modelId: 5, price: 0 }] }
+
+    it("is sent and checked like any other offer", async () => {
+      const fake = shopee()
+      expect((await send(fake, new Set(), gift)).result).toEqual({ state: "live", dealId: 77, message: null })
+      expect(fake.deals.get(77)).toMatchObject({ minSpend: 800_000, extras: [{ itemId: 30, modelId: 5, price: 0, limit: 1 }] })
+    })
+
+    it.each<[string, (deal: Deal) => Deal]>([
+      ["another lowest spend", (made) => ({ ...made, minSpend: 80_000 })],
+      ["a price on the gift", (made) => ({ ...made, extras: [{ ...made.extras[0], price: 108_000 }] })],
+      ["no lowest spend", (made) => ({ ...made, minSpend: null })],
+      ["more gifts per order", (made) => ({ ...made, perOrder: 3 })],
+    ])("is removed when it reads back with %s", async (_what, tamper) => {
+      const fake = shopee({ tamper })
+      expect((await send(fake, new Set(), gift)).result.state).toBe("failed")
+      expect(fake.deals.size).toBe(0)
+    })
   })
 
   it("finds and removes a deal whose answer never arrived", async () => {

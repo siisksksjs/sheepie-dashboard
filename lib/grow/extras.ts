@@ -15,6 +15,7 @@ const SUGGESTED_SHARE = 0.82
 const PRICE_STEP = 1_000
 /** With fewer than this left, an offer sells out before it teaches anything. */
 const MIN_SUGGESTED_STOCK = 20
+const SPEND_STEP = 100_000
 
 export type ExtraOption = {
   itemId: number
@@ -29,10 +30,14 @@ export type ExtraOption = {
   cost: number | null
   /** The lowest price that does not lose money; null without a cost. */
   lowest: number | null
+  /** The lowest price for an order that came from an ad; null when that is unknown. */
+  withAds: number | null
   /** What the dashboard counts; null for a kit or an uncounted product. */
   counted: number | null
 }
 export type ExtrasCatalog = {
+  /** What Shopee may keep from an order, as a share of its price. */
+  feeRate: number
   /** `price` is the cheapest single product; null when a listing only sells kits. */
   listings: { itemId: number; label: string; price: number | null }[]
   options: ExtraOption[]
@@ -42,9 +47,12 @@ export type Draft = {
   id: string
   name: string
   mainItemIds: number[]
+  /** The extras, or the gifts to choose from. A gift has a price of 0. */
   extras: { itemId: number; modelId: number; price: number }[]
   /** How many extras one order may have. */
   perOrder: number
+  /** What a buyer must spend on the main products to get a gift. Null makes it a checkout extra. */
+  minSpend: number | null
   /** Null means as soon as Shopee allows. */
   startAt: string | null
   endAt: string
@@ -67,6 +75,7 @@ export function parseDraft(input: unknown): Draft | null {
   if (!Array.isArray(raw.extras)) return null
   const extras = raw.extras as Partial<Draft["extras"][number]>[]
   if (!extras.every((extra) => isId(extra?.itemId) && isId(extra?.modelId) && typeof extra?.price === "number")) return null
+  if (raw.minSpend !== null && typeof raw.minSpend !== "number") return null
   if ((raw.startAt !== null && !isTime(raw.startAt)) || !isTime(raw.endAt)) return null
   return {
     id: raw.id,
@@ -74,6 +83,7 @@ export function parseDraft(input: unknown): Draft | null {
     mainItemIds: raw.mainItemIds,
     extras: extras.map(({ itemId, modelId, price }) => ({ itemId: itemId!, modelId: modelId!, price: price! })),
     perOrder: raw.perOrder as number,
+    minSpend: raw.minSpend,
     startAt: raw.startAt as string | null,
     endAt: raw.endAt,
   }
@@ -83,15 +93,59 @@ export function resolveStart(startAt: string | null, now: Date): Date {
   return startAt === null ? new Date(now.getTime() + SOONEST_START_MS) : new Date(startAt)
 }
 
-function checkExtra(extra: Draft["extras"][number], catalog: ExtrasCatalog): string | null {
-  const option = catalog.options.find((row) => row.itemId === extra.itemId && row.modelId === extra.modelId)
-  if (!option) return "One of the extras is not on sale in Shopee."
+const findOption = (extra: { itemId: number; modelId: number }, catalog: ExtrasCatalog) =>
+  catalog.options.find((row) => row.itemId === extra.itemId && row.modelId === extra.modelId)
+
+function checkExtra(extra: Draft["extras"][number], isGift: boolean, catalog: ExtrasCatalog): string | null {
+  const option = findOption(extra, catalog)
+  if (!option) return `One of the ${isGift ? "gifts" : "extras"} is not on sale in Shopee.`
   if (option.lowest === null) return `${option.label} has no product cost, so its profit is unknown. Add it in Products first.`
+  if (isGift) return extra.price === 0 ? null : `${option.label} must be free.`
   if (!(extra.price > 0)) return `Enter a price for ${option.label}.`
   if (!Number.isInteger(extra.price)) return `The price of ${option.label} must be in whole rupiah.`
   if (extra.price < option.lowest) return `${option.label} can lose money below ${formatCurrency(option.lowest)}.`
   if (extra.price >= option.price) return `${option.label} already sells for ${formatCurrency(option.price)}. The extra must cost less.`
   return null
+}
+
+/** How many of a product reach the lowest spend. */
+export const unitsNeeded = (minSpend: number, price: number) => Math.ceil(minSpend / price)
+
+export type SmallestOrder = {
+  label: string
+  units: number
+  /** What is left after the fee, the product costs and the gift. */
+  left: number
+  /** The same, less what an ad order costs; null when that is unknown. */
+  afterAds: number | null
+}
+
+/** The order that only just gets the gift and earns the least. Null when a cost is unknown. */
+export function smallestOrder({ mainItemIds, extras, minSpend }: Pick<Draft, "mainItemIds" | "extras" | "minSpend">, catalog: ExtrasCatalog): SmallestOrder | null {
+  const giftCosts = extras.map((extra) => findOption(extra, catalog)?.cost ?? null)
+  const options = catalog.options.filter((option) => mainItemIds.includes(option.itemId))
+  if (!minSpend || minSpend < 0 || giftCosts.length === 0 || giftCosts.includes(null)) return null
+  if (options.some((option) => option.cost === null)) return null
+  const gift = Math.max(...giftCosts.map(Number))
+  const keep = 1 - catalog.feeRate
+  const orders = options.map(({ label, price, cost, withAds }) => {
+    const units = unitsNeeded(minSpend, price)
+    const left = units * (price * keep - cost!) - gift
+    const adCost = withAds === null ? null : Math.max(0, withAds * keep - cost!)
+    return { label, units, left: Math.round(left), afterAds: adCost === null ? null : Math.round(left - adCost) }
+  })
+  return orders.sort((a, b) => a.left - b.left)[0] ?? null
+}
+
+function checkGift(draft: Draft, catalog: ExtrasCatalog): string[] {
+  const errors: string[] = []
+  if (!Number.isSafeInteger(draft.minSpend) || draft.minSpend! < 1) errors.push("Enter the lowest spend, in whole rupiah.")
+  if (draft.perOrder !== 1) errors.push("A buyer gets one gift per order.")
+  const order = smallestOrder(draft, catalog)
+  if (errors.length === 0 && order && order.left < 0) {
+    errors.push(`An order of ${order.units} x ${order.label} loses money with this gift. Raise the lowest spend or pick a cheaper gift.`)
+  }
+  return errors
 }
 
 /** Everything that stops an offer from being sent. The form and the server both use it. */
@@ -107,18 +161,21 @@ export function checkDraft(draft: Draft, catalog: ExtrasCatalog, open: OpenOffer
     errors.push("A main product is not on sale in Shopee.")
   }
 
-  if (draft.extras.length === 0) errors.push("Pick at least one extra.")
-  else if (draft.extras.length > MAX_EXTRAS) errors.push(`Shopee allows ${MAX_EXTRAS} extras.`)
+  const isGift = draft.minSpend !== null
+  const thing = isGift ? "gift" : "extra"
+  if (draft.extras.length === 0) errors.push(`Pick at least one ${thing}.`)
+  else if (draft.extras.length > MAX_EXTRAS) errors.push(`Shopee allows ${MAX_EXTRAS} ${thing}s.`)
   const keys = draft.extras.map((extra) => `${extra.itemId}:${extra.modelId}`)
-  if (new Set(keys).size < keys.length) errors.push("An extra is in the list twice.")
+  if (new Set(keys).size < keys.length) errors.push(`${isGift ? "A gift" : "An extra"} is in the list twice.`)
   for (const extra of draft.extras) {
-    const error = checkExtra(extra, catalog)
+    const error = checkExtra(extra, isGift, catalog)
     if (error) errors.push(error)
   }
   const both = draft.mainItemIds.find((id) => draft.extras.some((extra) => extra.itemId === id))
-  if (both !== undefined) errors.push(`${listingName(both)} cannot be a main product and an extra in the same offer.`)
+  if (both !== undefined) errors.push(`${listingName(both)} cannot be a main product and ${isGift ? "a gift" : "an extra"} in the same offer.`)
 
-  if (!(draft.perOrder >= 1 && draft.perOrder <= 100)) errors.push("Extras per order must be 1 to 100.")
+  if (isGift) errors.push(...checkGift(draft, catalog))
+  else if (!(draft.perOrder >= 1 && draft.perOrder <= 100)) errors.push("Extras per order must be 1 to 100.")
 
   const start = resolveStart(draft.startAt, now).getTime()
   const end = Date.parse(draft.endAt)
@@ -155,15 +212,37 @@ export function offerStatus(
   return Date.parse(offer.startAt) > at ? "scheduled" : "running"
 }
 
+const dearestListing = (catalog: ExtrasCatalog) =>
+  catalog.listings.filter((listing) => listing.price !== null).sort((a, b) => b.price! - a.price!)[0]
+
+/** Single products with a known cost and enough stock to put in an offer. */
+const goodExtras = (catalog: ExtrasCatalog, mainItemId: number) =>
+  catalog.options
+    .filter((option) => !option.isKit && option.packs === 1 && option.itemId !== mainItemId && option.lowest !== null)
+    .filter((option) => (option.counted ?? 0) >= MIN_SUGGESTED_STOCK)
+
+/** A first gift deal: the dearest product, with the gift that costs least. `busy` listings are in another offer. */
+export function suggestGift(catalog: ExtrasCatalog, busy: ReadonlySet<number>): Pick<Draft, "mainItemIds" | "extras" | "minSpend"> | null {
+  const main = dearestListing(catalog)
+  if (!main || busy.has(main.itemId)) return null
+  const gift = goodExtras(catalog, main.itemId)
+    .filter((option) => option.cost !== null && !busy.has(option.itemId))
+    .sort((a, b) => a.cost! - b.cost!)[0]
+  if (!gift) return null
+  const suggestion = {
+    mainItemIds: [main.itemId],
+    extras: [{ itemId: gift.itemId, modelId: gift.modelId, price: 0 }],
+    minSpend: Math.floor(main.price! / SPEND_STEP) * SPEND_STEP || main.price!,
+  }
+  const order = smallestOrder(suggestion, catalog)
+  return order && order.left >= 0 ? suggestion : null
+}
+
 /** A first offer to start from: the dearest product, with the single product there is most of. */
 export function suggestOffer(catalog: ExtrasCatalog): Pick<Draft, "mainItemIds" | "extras"> | null {
-  const main = catalog.listings
-    .filter((listing) => listing.price !== null)
-    .sort((a, b) => b.price! - a.price!)[0]
+  const main = dearestListing(catalog)
   if (!main) return null
-  const extra = catalog.options
-    .filter((option) => !option.isKit && option.packs === 1 && option.itemId !== main.itemId && option.lowest !== null)
-    .filter((option) => (option.counted ?? 0) >= MIN_SUGGESTED_STOCK)
+  const extra = goodExtras(catalog, main.itemId)
     .map((option) => ({
       option,
       price: Math.max(option.lowest!, Math.round((option.price * SUGGESTED_SHARE) / PRICE_STEP) * PRICE_STEP),

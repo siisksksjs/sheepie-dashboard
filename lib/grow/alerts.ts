@@ -164,7 +164,7 @@ export async function sendUnclearOffers(deps: AlertDeps): Promise<{ sent: string
       subject: `Sheepie: check the offer ${row.name} in Shopee`,
       html:
         `<p>${escapeHtml(row.name)} was not sent to Shopee completely, and it may still start there on ` +
-        `${formatMoment(row.start_at)} with a wrong price. Press Stop offer to clean it up.</p>${link("offers")}`,
+        `${formatMoment(row.start_at)} with a wrong price or gift. Press Stop offer to clean it up.</p>${link("offers")}`,
     })),
     deps
   )

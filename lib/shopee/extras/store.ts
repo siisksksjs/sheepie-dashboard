@@ -11,6 +11,7 @@ type Row = {
   main_items: StoredOffer["mainItems"]
   extras: StoredOffer["extras"]
   per_order: number
+  min_spend: number | string | null
   start_at: string
   end_at: string
   created_at: string
@@ -34,6 +35,7 @@ export function createExtrasStore(supabase: SupabaseClient): ExtrasStore {
         main_items: offer.mainItems,
         extras: offer.extras,
         per_order: offer.perOrder,
+        min_spend: offer.minSpend,
         start_at: offer.startAt,
         end_at: offer.endAt,
         created_at: offer.createdAt,
@@ -58,6 +60,7 @@ export function createExtrasStore(supabase: SupabaseClient): ExtrasStore {
         mainItems: data.main_items,
         extras: data.extras,
         perOrder: data.per_order,
+        minSpend: data.min_spend === null ? null : Number(data.min_spend),
         startAt: data.start_at,
         endAt: data.end_at,
         createdAt: data.created_at,

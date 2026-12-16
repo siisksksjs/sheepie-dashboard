@@ -3,8 +3,7 @@ import Link from "next/link"
 
 import { ExtrasForm } from "@/components/grow/extras-form"
 import { PageHeader } from "@/components/ui/page"
-import type { DraftStart } from "@/lib/grow/extras-form"
-import type { Extras } from "@/lib/grow/extras-query"
+import { startFrom } from "@/lib/grow/extras-form"
 import { getExtras } from "@/lib/grow/queries"
 
 export const metadata: Metadata = {
@@ -14,13 +13,6 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic"
 /** Sending an offer takes several calls to Shopee. */
 export const maxDuration = 60
-
-function startFrom(from: string | string[] | undefined, { offers, suggestion }: Extras): DraftStart | null {
-  if (from === "suggestion") return suggestion
-  const offer = offers.find(({ id }) => id === from)
-  if (!offer) return null
-  return { name: offer.name, perOrder: offer.perOrder, extras: offer.extras, mainItemIds: offer.mainItems.map((item) => item.itemId) }
-}
 
 export default async function NewExtraPage({ searchParams }: { searchParams: Promise<{ from?: string | string[] }> }) {
   const { from } = await searchParams
@@ -38,8 +30,7 @@ export default async function NewExtraPage({ searchParams }: { searchParams: Pro
       <ExtrasForm
         catalog={extras.catalog}
         open={extras.open}
-        feeRate={extras.settings.feeRate}
-        start={startFrom(from, extras)}
+        start={startFrom(from, extras.suggestion, extras.offers)}
         now={now.toISOString()}
       />
     </div>

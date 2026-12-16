@@ -28,7 +28,7 @@ describe("extras client", () => {
 
   it("sends a discount deal, its main listings and its extras", async () => {
     const { sent, client } = setup({ add_add_on_deal: { add_on_deal_id: 77 }, add_add_on_deal_main_item: {}, add_add_on_deal_sub_item: { sub_item_list: [{ item_id: 20, model_id: 2, status: 1 }] } })
-    expect(await client.createDeal({ name: "Pillow + mask", start, end, perOrder: 2 })).toBe(77)
+    expect(await client.createDeal({ name: "Pillow + mask", start, end, perOrder: 2, minSpend: null })).toBe(77)
     await client.addMainItems(77, [10])
     await client.addExtras(77, [{ itemId: 20, modelId: 2, price: 179_000, limit: 2 }, { itemId: 30, modelId: 0, price: 50_000, limit: 2 }])
     expect(sent).toEqual([
@@ -46,6 +46,36 @@ describe("extras client", () => {
         },
       },
     ])
+  })
+
+  it("sends a gift deal, with gifts that have no price", async () => {
+    const { sent, client } = setup({ add_add_on_deal: { add_on_deal_id: 78 }, add_add_on_deal_sub_item: {} })
+    expect(await client.createDeal({ name: "Buy pillow, get Calmi", start, end, perOrder: 1, minSpend: 700_000 })).toBe(78)
+    await client.addExtras(78, [{ itemId: 30, modelId: 5, price: 0, limit: 1 }])
+    expect(sent).toEqual([
+      {
+        method: "POST", name: "add_add_on_deal",
+        body: {
+          add_on_deal_name: "Buy pillow, get Calmi", start_time: 1797408300, end_time: 1798649940,
+          promotion_type: 1, purchase_min_spend: 700_000, per_gift_num: 1, promotion_purchase_limit: 1,
+        },
+      },
+      { method: "POST", name: "add_add_on_deal_sub_item", body: { add_on_deal_id: 78, sub_item_list: [{ item_id: 30, model_id: 5, status: 1, sub_item_limit: 1 }] } },
+    ])
+  })
+
+  it("reads a gift deal back as Shopee really sends it", async () => {
+    const { client } = setup({
+      get_add_on_deal: {
+        add_on_deal_id: 78, add_on_deal_name: "buy cervi get calmi", start_time: 1797408300, end_time: 1798649940, sub_item_priority: null,
+        purchase_min_spend: 700_000, per_gift_num: 1, source: 1, promotion_purchase_limit: 1, promotion_type: 1,
+      },
+      get_add_on_deal_main_item: { main_item_list: [{ item_id: 10, status: 1, fail_error: null, fail_message: null }] },
+      get_add_on_deal_sub_item: { sub_item_list: [{ item_id: 30, model_id: 5, status: 1, sub_item_limit: 1, price: { promo_price: 0, promo_input_price: 0 } }] },
+    })
+    expect(await client.readDeal(78)).toEqual({
+      name: "buy cervi get calmi", start, end, kind: "gift", perOrder: 1, minSpend: 700_000, mainItemIds: [10], extras: [{ itemId: 30, modelId: 5, price: 0, limit: 1 }],
+    })
   })
 
   it("fails when Shopee refuses one item inside a good answer", async () => {
@@ -73,7 +103,7 @@ describe("extras client", () => {
   })
 
   it("fails without a deal ID", async () => {
-    await expect(setup({ add_add_on_deal: {} }).client.createDeal({ name: "x", start, end, perOrder: 1 })).rejects.toMatchObject({ code: "http_malformed" })
+    await expect(setup({ add_add_on_deal: {} }).client.createDeal({ name: "x", start, end, perOrder: 1, minSpend: null })).rejects.toMatchObject({ code: "http_malformed" })
   })
 
   it("reads a deal back with only what is switched on", async () => {
@@ -88,7 +118,7 @@ describe("extras client", () => {
       },
     })
     expect(await client.readDeal(77)).toEqual({
-      name: "n", start, end, isDiscount: true, perOrder: 1, mainItemIds: [10], extras: [{ itemId: 20, modelId: 2, price: 179_000, limit: 1 }],
+      name: "n", start, end, kind: "extra", perOrder: 1, minSpend: null, mainItemIds: [10], extras: [{ itemId: 20, modelId: 2, price: 179_000, limit: 1 }],
     })
   })
 

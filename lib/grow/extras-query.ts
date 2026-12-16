@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { isQualifyingSalesStatus } from "@/supabase/functions/_shared/sales-metrics"
 import {
-  offerStatus, suggestOffer, summarizeExtras,
+  offerStatus, suggestGift, suggestOffer, summarizeExtras,
   type Draft, type ExtrasCatalog, type ExtrasResult, type OfferState, type OfferStatus, type OpenOffer,
 } from "./extras"
 import { must } from "./load"
@@ -19,6 +19,8 @@ export type ExtrasOffer = {
   mainItems: { itemId: number; label: string }[]
   extras: SentExtra[]
   perOrder: number
+  /** Set for a gift deal, null for checkout extras. */
+  minSpend: number | null
   startAt: string
   endAt: string
   stoppedAt: string | null
@@ -35,6 +37,7 @@ export type Extras = {
   /** The ones that keep their products busy. */
   open: OpenOffer[]
   suggestion: Pick<Draft, "mainItemIds" | "extras"> | null
+  giftSuggestion: Pick<Draft, "mainItemIds" | "extras" | "minSpend"> | null
 }
 
 type OfferRow = {
@@ -43,6 +46,7 @@ type OfferRow = {
   main_items: { itemId: number; label: string }[]
   extras: SentExtra[]
   per_order: number
+  min_spend: number | null
   start_at: string
   end_at: string
   state: OfferState
@@ -66,7 +70,7 @@ type SaleRow = {
 const MAX_NAMES = 2
 const OPEN: OfferStatus[] = ["sending", "scheduled", "running", "unclear"]
 
-async function loadCatalog(supabase: SupabaseClient, { models, stockBySku }: Offers): Promise<ExtrasCatalog> {
+async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, settings }: Offers): Promise<ExtrasCatalog> {
   const titleRows = must(
     await fetchAllRows<{ item_id: number; item_name: string | null }>(() =>
       supabase.from("shopee_listing_map").select("item_id, item_name").order("item_id").order("model_id")
@@ -89,6 +93,7 @@ async function loadCatalog(supabase: SupabaseClient, { models, stockBySku }: Off
     used.add(label)
   }
   return {
+    feeRate: settings.feeRate,
     listings: [...byListing].map(([itemId, options]) => {
       const singles = options.filter((option) => option.packs === 1 && !option.isKit).map((option) => option.price)
       return { itemId, label: labels.get(itemId)!, price: singles.length > 0 ? Math.min(...singles) : null }
@@ -103,6 +108,7 @@ async function loadCatalog(supabase: SupabaseClient, { models, stockBySku }: Off
       price: model.price,
       cost: model.cost,
       lowest: model.safe.asExtra,
+      withAds: model.safe.withAds,
       counted: model.isKit ? null : (stockBySku.get(model.sku) ?? null),
     })),
   }
@@ -118,7 +124,7 @@ async function loadSavedOffers(supabase: SupabaseClient, feeRate: number, now: D
   const [rows, logRows, saleRows] = await Promise.all([
     supabase
       .from("shopee_extras_offers")
-      .select("id, name, main_items, extras, per_order, start_at, end_at, state, message, created_at, stopped_at")
+      .select("id, name, main_items, extras, per_order, min_spend, start_at, end_at, state, message, created_at, stopped_at")
       .order("created_at", { ascending: false })
       .then((result) => must(result) as OfferRow[]),
     fetchAllRows<LogRow>(() => supabase.from("shopee_extras_log").select("id, offer_id, at, who, what").order("id")).then(must),
@@ -142,6 +148,7 @@ async function loadSavedOffers(supabase: SupabaseClient, feeRate: number, now: D
     mainItems: row.main_items,
     extras: row.extras,
     perOrder: row.per_order,
+    minSpend: row.min_spend === null ? null : Number(row.min_spend),
     startAt: row.start_at,
     endAt: row.end_at,
     stoppedAt: row.stopped_at,
@@ -166,7 +173,7 @@ async function loadSavedOffers(supabase: SupabaseClient, feeRate: number, now: D
   }))
 }
 
-/** Everything about checkout extras. Pass `loaded` when the offers are already read. */
+/** Everything about checkout extras and gift deals. Pass `loaded` when the offers are already read. */
 export async function loadExtras(supabase: SupabaseClient, now: Date, loaded?: Offers): Promise<Extras> {
   const all = loaded ?? (await loadOffers(supabase, now))
   const [catalog, offers] = await Promise.all([loadCatalog(supabase, all), loadSavedOffers(supabase, all.settings.feeRate, now)])
@@ -180,8 +187,9 @@ export async function loadExtras(supabase: SupabaseClient, now: Date, loaded?: O
     }))
   const busy = new Set(open.flatMap((offer) => offer.itemIds))
   const free = {
+    ...catalog,
     listings: catalog.listings.filter((listing) => !busy.has(listing.itemId)),
     options: catalog.options.filter((option) => !busy.has(option.itemId)),
   }
-  return { settings: all.settings, catalog, offers, open, suggestion: suggestOffer(free) }
+  return { settings: all.settings, catalog, offers, open, suggestion: suggestOffer(free), giftSuggestion: suggestGift(catalog, busy) }
 }

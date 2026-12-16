@@ -14,6 +14,7 @@ export const EXTRAS_PATHS = new Set([
 ])
 
 const DISCOUNT_DEAL = 0
+const GIFT_DEAL = 1
 const ENABLED = 1
 const PAGE_SIZE = 100
 
@@ -23,8 +24,11 @@ export type DealRead = {
   name: string
   start: Date
   end: Date
-  isDiscount: boolean
+  kind: "extra" | "gift" | "other"
+  /** Extras or gifts one order may have. */
   perOrder: number
+  /** Only a gift deal has one. */
+  minSpend: number | null
   mainItemIds: number[]
   extras: DealExtra[]
 }
@@ -55,7 +59,7 @@ function refuseFailedItems(list: unknown): void {
   }
 }
 
-/** Add-on deals: "buy this, add that for less". Reads and writes, unlike the insights client. */
+/** Add-on deals: "buy this, add that for less" or "get that free". Reads and writes, unlike the insights client. */
 export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: ShopeeAuth) {
   async function call(method: "GET" | "POST", name: string, options: { params?: Record<string, string | number>; body?: unknown }): Promise<Raw> {
     if (!EXTRAS_PATHS.has(name)) throw new Error(`Shopee endpoint not allowed: ${name}`)
@@ -86,12 +90,14 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
   }
 
   return {
-    async createDeal(deal: { name: string; start: Date; end: Date; perOrder: number }): Promise<number> {
+    async createDeal(deal: { name: string; start: Date; end: Date; perOrder: number; minSpend: number | null }): Promise<number> {
       const answer = await post("add_add_on_deal", {
         add_on_deal_name: deal.name,
         start_time: seconds(deal.start),
         end_time: seconds(deal.end),
-        promotion_type: DISCOUNT_DEAL,
+        ...(deal.minSpend === null
+          ? { promotion_type: DISCOUNT_DEAL }
+          : { promotion_type: GIFT_DEAL, purchase_min_spend: deal.minSpend, per_gift_num: deal.perOrder }),
         promotion_purchase_limit: deal.perOrder,
       })
       const dealId = Number(answer.add_on_deal_id)
@@ -116,7 +122,8 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
           item_id: itemId,
           ...(modelId === 0 ? {} : { model_id: modelId }),
           status: ENABLED,
-          sub_item_input_price: price,
+          // A gift has no price at all.
+          ...(price === 0 ? {} : { sub_item_input_price: price }),
           sub_item_limit: limit,
         })),
       })
@@ -125,12 +132,14 @@ export function createExtrasClient(shopee: { request: ShopeeRequest }, auth: Sho
 
     async readDeal(dealId: number): Promise<DealRead> {
       const deal = await get("get_add_on_deal", { add_on_deal_id: dealId })
+      const isGift = deal.promotion_type === GIFT_DEAL
       return {
         name: String(deal.add_on_deal_name ?? ""),
         start: date(deal.start_time),
         end: date(deal.end_time),
-        isDiscount: deal.promotion_type === DISCOUNT_DEAL,
-        perOrder: Number(deal.promotion_purchase_limit),
+        kind: isGift ? "gift" : deal.promotion_type === DISCOUNT_DEAL ? "extra" : "other",
+        perOrder: Number(isGift ? deal.per_gift_num : deal.promotion_purchase_limit),
+        minSpend: isGift ? Number(deal.purchase_min_spend) : null,
         mainItemIds: await readMainItemIds(dealId),
         extras: await readExtras(dealId),
       }

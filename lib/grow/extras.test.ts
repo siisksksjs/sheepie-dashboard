@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest"
 
 import {
-  checkDraft, extraProfit, offerStatus, parseDraft, resolveStart, suggestOffer, summarizeExtras,
+  checkDraft, extraProfit, offerStatus, parseDraft, resolveStart, smallestOrder, suggestGift, suggestOffer, summarizeExtras, unitsNeeded,
   type Draft, type ExtrasCatalog, type OpenOffer,
 } from "./extras"
 
 const NOW = new Date("2026-12-16T07:00:00Z")
-const MASK = { itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, counted: 153 }
+const MASK = { itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153 }
+const CALMI = { ...MASK, itemId: 30, modelId: 5, label: "Calmi", listing: "Calmi", price: 108_000, cost: 10_000, lowest: 14_000, counted: 40 }
 const catalog: ExtrasCatalog = {
+  feeRate: 0.28,
   listings: [{ itemId: 10, label: "Pillow", price: 838_000 }, { itemId: 20, label: "Eyemask", price: 218_000 }],
   options: [
-    { itemId: 10, modelId: 1, label: "Pillow", listing: "Pillow", isKit: false, packs: 1, price: 838_000, cost: 257_720, lowest: 358_000, counted: 78 },
+    { itemId: 10, modelId: 1, label: "Pillow", listing: "Pillow", isKit: false, packs: 1, price: 838_000, cost: 257_720, lowest: 358_000, withAds: 500_000, counted: 78 },
     MASK,
     { ...MASK, modelId: 3, label: "Eyemask Blue", counted: 60 },
     { ...MASK, modelId: 4, label: "No cost", cost: null, lowest: null },
@@ -22,10 +24,12 @@ const draft = (extra: Partial<Draft> = {}): Draft => ({
   mainItemIds: [10],
   extras: [{ itemId: 20, modelId: 2, price: 179_000 }],
   perOrder: 1,
+  minSpend: null,
   startAt: null,
   endAt: "2026-12-30T16:59:00.000Z",
   ...extra,
 })
+const gift = (extra: Partial<Draft> = {}) => draft({ extras: [{ itemId: 20, modelId: 2, price: 0 }], minSpend: 800_000, ...extra })
 const check = (extra: Partial<Draft> = {}, open: OpenOffer[] = []) => checkDraft(draft(extra), catalog, open, NOW)
 
 describe("checkDraft", () => {
@@ -64,13 +68,95 @@ describe("checkDraft", () => {
   })
 })
 
+describe("checkDraft for a gift", () => {
+  const checkGift = (extra: Partial<Draft> = {}) => checkDraft(gift(extra), catalog, [], NOW)
+
+  it("accepts a good gift deal", () => expect(checkGift()).toEqual([]))
+
+  it.each<[string, Partial<Draft>, RegExp]>([
+    ["no gift", { extras: [] }, /gift/],
+    ["the same gift twice", { extras: [{ itemId: 20, modelId: 2, price: 0 }, { itemId: 20, modelId: 2, price: 0 }] }, /gift is in the list twice/],
+    ["a gift with a price", { extras: [{ itemId: 20, modelId: 2, price: 1_000 }] }, /free/],
+    ["a gift without a known cost", { extras: [{ itemId: 20, modelId: 4, price: 0 }] }, /cost/],
+    ["a gift that is also the main product", { mainItemIds: [10, 20] }, /main product and a gift/],
+    ["no lowest spend", { minSpend: 0 }, /lowest spend/],
+    ["a lowest spend with cents", { minSpend: 800_000.5 }, /lowest spend/],
+    ["more than one gift per order", { perOrder: 2 }, /one gift/],
+  ])("refuses %s", (_what, extra, message) => {
+    const errors = checkGift(extra)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(message)
+  })
+
+  it("refuses a gift that costs more than the smallest order earns", () => {
+    const dear = { ...catalog, options: catalog.options.map((option) => (option.itemId === 20 ? { ...option, cost: 400_000 } : option)) }
+    expect(checkDraft(gift(), dear, [], NOW)[0]).toMatch(/loses money/)
+    // Two pillows pay for it.
+    expect(checkDraft(gift({ minSpend: 1_600_000 }), dear, [], NOW)).toEqual([])
+  })
+
+  it("does not let an extra go out for free", () => {
+    expect(check({ extras: [{ itemId: 20, modelId: 2, price: 0 }] })[0]).toMatch(/price/)
+  })
+})
+
+describe("smallestOrder", () => {
+  it("takes the order that only just reaches the lowest spend", () => {
+    // 838,000 x 0.72 - 257,720 - 62,000. An ad costs 500,000 x 0.72 - 257,720.
+    expect(smallestOrder(gift(), catalog)).toEqual({ label: "Pillow", units: 1, left: 283_640, afterAds: 181_360 })
+    expect(smallestOrder(gift({ minSpend: 838_001 }), catalog)).toMatchObject({ units: 2, left: 2 * 345_640 - 62_000 })
+  })
+
+  it("looks at every option of the main products, and at the dearest gift", () => {
+    const options = [...catalog.options, { ...MASK, itemId: 10, modelId: 9, label: "Pillow cover", price: 400_000, cost: 250_000 }]
+    const both = [{ itemId: 30, modelId: 5, price: 0 }, { itemId: 20, modelId: 2, price: 0 }]
+    expect(smallestOrder(gift({ minSpend: 400_000, extras: both }), { ...catalog, options: [...options, CALMI] }))
+      .toEqual({ label: "Pillow cover", units: 1, left: 288_000 - 250_000 - 62_000, afterAds: null })
+  })
+
+  it("does not guess without a cost, a gift or a lowest spend", () => {
+    expect(smallestOrder(gift({ minSpend: 0 }), catalog)).toBeNull()
+    expect(smallestOrder(gift({ extras: [] }), catalog)).toBeNull()
+    expect(smallestOrder(gift({ extras: [{ itemId: 20, modelId: 4, price: 0 }] }), catalog)).toBeNull()
+    expect(smallestOrder(gift({ mainItemIds: [20], extras: [{ itemId: 30, modelId: 5, price: 0 }] }), { ...catalog, options: [...catalog.options, CALMI] })).toBeNull()
+  })
+
+  it("says how many products reach the lowest spend", () => {
+    expect(unitsNeeded(700_000, 838_000)).toBe(1)
+    expect(unitsNeeded(400_000, 218_000)).toBe(2)
+    expect(unitsNeeded(436_000, 218_000)).toBe(2)
+  })
+})
+
+describe("suggestGift", () => {
+  const withCalmi = { ...catalog, listings: [...catalog.listings, { itemId: 30, label: "Calmi", price: 108_000 }], options: [...catalog.options, CALMI] }
+
+  it("gives the cheapest product with the dearest one, just under its price", () => {
+    expect(suggestGift(withCalmi, new Set())).toEqual({ mainItemIds: [10], extras: [{ itemId: 30, modelId: 5, price: 0 }], minSpend: 800_000 })
+  })
+
+  it("suggests nothing while the dearest product is in another offer, and no gift that is", () => {
+    expect(suggestGift(withCalmi, new Set([10]))).toBeNull()
+    expect(suggestGift(withCalmi, new Set([30]))?.extras[0].itemId).toBe(20)
+  })
+
+  it("suggests nothing that is nearly gone or loses money", () => {
+    const only = (extra: Partial<(typeof catalog.options)[number]>) => suggestGift({ ...withCalmi, options: [catalog.options[0], { ...CALMI, ...extra }] }, new Set())
+    expect(only({ counted: 19 })).toBeNull()
+    expect(only({ cost: null })).toBeNull()
+    expect(only({ cost: 400_000 })).toBeNull()
+  })
+})
+
 describe("parseDraft", () => {
   it("takes exactly what the form sends", () => {
     expect(parseDraft({ ...draft(), name: " Pillow + eye mask ", more: 1 })).toEqual(draft())
+    expect(parseDraft(gift())).toEqual(gift())
   })
   it.each([
     null, {}, { ...draft(), id: "x" }, { ...draft(), extras: "all" }, { ...draft(), endAt: "soon" },
     { ...draft(), mainItemIds: ["10"] }, { ...draft(), extras: [{ itemId: 20, modelId: 2, price: "179000" }] }, { ...draft(), perOrder: 1.5 },
+    { ...draft(), minSpend: "800000" }, { ...draft(), minSpend: undefined },
   ])("refuses %j", (input) => expect(parseDraft(input)).toBeNull())
 })
 
@@ -121,6 +207,11 @@ describe("summarizeExtras", () => {
   ])
   const line = (orderId: string, isExtra: boolean, quantity = 1) =>
     ({ orderId, itemId: isExtra ? 20 : 10, modelId: isExtra ? 2 : 1, isExtra, quantity, price: isExtra ? 179_000 : 838_000 })
+
+  it("counts a gift as what it costs", () => {
+    const given = { ...line("a", true), price: 0 }
+    expect(summarizeExtras(extras, [line("a", false), given, line("b", false)], orders, 0.28)).toEqual({ mainOrders: 2, takenOrders: 1, units: 1, profit: -62_000 })
+  })
 
   it("counts orders once, uses each order's own fee, and skips cancelled ones", () => {
     const lines = [line("a", false), line("a", true), line("b", false), line("b", true, 2), line("c", false), line("d", false), line("d", true), line("gone", true)]

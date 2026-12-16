@@ -12,6 +12,8 @@ export type StoredOffer = {
   mainItems: { itemId: number; label: string }[]
   extras: SentExtra[]
   perOrder: number
+  /** Null for checkout extras. */
+  minSpend: number | null
   startAt: string
   endAt: string
   createdAt: string
@@ -65,6 +67,7 @@ export async function approveOffer(input: unknown, who: string, deps: ServiceDep
       return { ...extra, label: option.label, normalPrice: option.price, cost: option.cost! }
     }),
     perOrder: draft.perOrder,
+    minSpend: draft.minSpend,
     startAt: resolveStart(draft.startAt, now).toISOString(),
     endAt: new Date(draft.endAt).toISOString(),
     createdAt: now.toISOString(),

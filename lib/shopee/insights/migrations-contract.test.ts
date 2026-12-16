@@ -86,3 +86,10 @@ describe("shopee extras migration", () => {
     }
   )
 })
+
+describe("shopee gifts migration", () => {
+  it("only adds a column that old offers can leave empty", async () => {
+    const sql = (await readFile("supabase/migrations/20261216000300_add_shopee_gifts.sql", "utf8")).replace(/--.*/g, "").trim()
+    expect(sql).toBe("ALTER TABLE shopee_extras_offers ADD COLUMN min_spend NUMERIC(14,0) CHECK (min_spend > 0);")
+  })
+})

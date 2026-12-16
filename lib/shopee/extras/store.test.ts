@@ -5,16 +5,16 @@ import type { StoredOffer } from "./service"
 import { createExtrasStore } from "./store"
 
 const offer: StoredOffer = {
-  id: "o1", name: "Pillow + mask", mainItems: [{ itemId: 10, label: "Pillow" }], extras: [], perOrder: 1,
+  id: "o1", name: "Pillow + mask", mainItems: [{ itemId: 10, label: "Pillow" }], extras: [], perOrder: 1, minSpend: 800_000,
   startAt: "2026-12-16T08:05:00.000Z", endAt: "2026-12-30T16:59:00.000Z", createdAt: "2026-12-16T07:00:00.000Z",
   state: "sending", dealId: null, message: null, stoppedAt: null,
 }
 const row = {
-  id: "o1", name: "Pillow + mask", main_items: offer.mainItems, extras: [], per_order: 1, start_at: offer.startAt, end_at: offer.endAt,
+  id: "o1", name: "Pillow + mask", main_items: offer.mainItems, extras: [], per_order: 1, min_spend: 800_000, start_at: offer.startAt, end_at: offer.endAt,
   created_at: offer.createdAt, state: "sending", deal_id: null, message: null, stopped_at: null,
 }
 
-function setup(error: { code: string; message: string } | null = null) {
+function setup(error: { code: string; message: string } | null = null, stored: Record<string, unknown> = {}) {
   const sent: unknown[] = []
   const write = (kind: string) => (table: string) => (values: unknown) => {
     sent.push([kind, table, values])
@@ -23,7 +23,7 @@ function setup(error: { code: string; message: string } | null = null) {
   const supabase = {
     from: (table: string) => ({
       insert: write("insert")(table), update: write("update")(table),
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...row, deal_id: "77" }, error }) }) }),
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...row, deal_id: "77", ...stored }, error }) }) }),
     }),
   }
   return { sent, store: createExtrasStore(supabase as unknown as SupabaseClient) }
@@ -39,6 +39,8 @@ it("adds an offer once", async () => {
 
 it("reads an offer back as it was saved", async () => {
   expect(await setup().store.get("o1")).toEqual({ ...offer, dealId: 77 })
+  expect((await setup(null, { min_spend: null }).store.get("o1"))!.minSpend).toBeNull()
+  expect((await setup(null, { min_spend: "800000" }).store.get("o1"))!.minSpend).toBe(800_000)
 })
 
 it("knows which deals belong to saved offers", async () => {

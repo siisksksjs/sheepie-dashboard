@@ -39,6 +39,8 @@ it.skipIf(!envFile)(
     for (const id of ids.slice(0, 10)) {
       const deal = await client.readDeal(id)
       expect(deal.name).not.toBe("")
+      expect(["extra", "gift"]).toContain(deal.kind)
+      if (deal.kind === "gift") expect(deal.minSpend).toBeGreaterThan(0)
       for (const extra of deal.extras) expect([extra.itemId, extra.modelId, extra.price, extra.limit].every(Number.isFinite)).toBe(true)
     }
     console.log("deals read:", ids.length)

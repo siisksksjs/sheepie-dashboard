@@ -7,6 +7,8 @@ export type OfferToSend = {
   start: Date
   end: Date
   perOrder: number
+  /** Set for a gift deal, null for checkout extras. */
+  minSpend: number | null
   mainItemIds: number[]
   extras: { itemId: number; modelId: number; price: number }[]
 }
@@ -39,19 +41,20 @@ export function explain(error: unknown): string {
 /** For the server's log. Only codes of our own or Shopee's, because other messages may hold an address. */
 function logProblem(step: string, error: unknown): void {
   if (error instanceof OfferProblem) return
-  console.error(`Checkout extra, ${step}: ${error instanceof ShopeeApiError ? `${error.code} (${explain(error)})` : error instanceof Error ? error.name : "unknown"}`)
+  console.error(`Checkout offer, ${step}: ${error instanceof ShopeeApiError ? `${error.code} (${explain(error)})` : error instanceof Error ? error.name : "unknown"}`)
 }
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join()
 
 function difference(offer: OfferToSend, deal: DealRead): string | null {
   const second = (date: Date) => Math.floor(date.getTime() / 1000)
-  if (!deal.isDiscount) return "the kind of deal"
+  if (deal.kind !== (offer.minSpend === null ? "extra" : "gift")) return "the kind of deal"
+  if (deal.minSpend !== offer.minSpend) return "the lowest spend"
   if (second(deal.start) !== second(offer.start) || second(deal.end) !== second(offer.end)) return "the dates"
-  if (deal.perOrder !== offer.perOrder) return "the number of extras per order"
+  if (deal.perOrder !== offer.perOrder) return "the number per order"
   if (!sameSet(deal.mainItemIds.map(String), offer.mainItemIds.map(String))) return "the main products"
   const wanted = offer.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`)
-  return sameSet(deal.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`), wanted) ? null : "the extras and their prices"
+  return sameSet(deal.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`), wanted) ? null : offer.minSpend === null ? "the extras and their prices" : "the gifts"
 }
 
 async function refuseOverlap(offer: OfferToSend, open: OpenDeal[], client: ExtrasClient): Promise<void> {

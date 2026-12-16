@@ -8,12 +8,13 @@ import { approveOffer, stopSavedOffer, updateSettings, type ExtrasStore, type St
 const NOW = new Date("2026-12-16T07:00:00Z")
 const WHO = "owner@example.com"
 const catalog: ExtrasCatalog = {
+  feeRate: 0.28,
   listings: [{ itemId: 10, label: "Pillow", price: 838_000 }, { itemId: 20, label: "Eyemask", price: 218_000 }],
-  options: [{ itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, counted: 153 }],
+  options: [{ itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, withAds: null, counted: 153 }],
 }
 const draft = (extra: Partial<Draft> = {}): Draft => ({
   id: "6d3f1f0e-6c8a-4f0a-9d55-0d5d4c3b2a10", name: "Pillow + eye mask", mainItemIds: [10],
-  extras: [{ itemId: 20, modelId: 2, price: 179_000 }], perOrder: 1, startAt: null, endAt: "2026-12-30T16:59:00.000Z", ...extra,
+  extras: [{ itemId: 20, modelId: 2, price: 179_000 }], perOrder: 1, minSpend: null, startAt: null, endAt: "2026-12-30T16:59:00.000Z", ...extra,
 })
 
 function setup({ open = [] as OpenOffer[], offers = [] as StoredOffer[], connected = true, refuse = null as string | null } = {}) {
@@ -22,9 +23,9 @@ function setup({ open = [] as OpenOffer[], offers = [] as StoredOffer[], connect
   const calls: string[] = []
   let deal: DealRead | null = null
   const client: ExtrasClient = {
-    createDeal: async ({ name, start, end, perOrder }) => {
+    createDeal: async ({ name, start, end, perOrder, minSpend }) => {
       calls.push("create")
-      deal = { name, start, end, perOrder, isDiscount: true, mainItemIds: [], extras: [] }
+      deal = { name, start, end, perOrder, minSpend, kind: minSpend === null ? "extra" : "gift", mainItemIds: [], extras: [] }
       return 77
     },
     addMainItems: async (_id, items) => void (deal!.mainItemIds = items),
@@ -58,10 +59,17 @@ describe("approveOffer", () => {
       id: draft().id, name: "Pillow + eye mask",
       mainItems: [{ itemId: 10, label: "Pillow" }],
       extras: [{ itemId: 20, modelId: 2, label: "Eyemask Apricot", price: 179_000, normalPrice: 218_000, cost: 62_000 }],
-      perOrder: 1, startAt: "2026-12-16T08:05:00.000Z", endAt: "2026-12-30T16:59:00.000Z", createdAt: NOW.toISOString(),
+      perOrder: 1, minSpend: null, startAt: "2026-12-16T08:05:00.000Z", endAt: "2026-12-30T16:59:00.000Z", createdAt: NOW.toISOString(),
       state: "live", dealId: 77, message: null, stoppedAt: null,
     })
     expect(log).toEqual([[draft().id, WHO, "Approved"], [draft().id, WHO, "On Shopee"]])
+  })
+
+  it("sends a gift deal and remembers what the gift costs", async () => {
+    const { deps, saved } = setup()
+    const gift = draft({ name: "Buy pillow, get mask", minSpend: 800_000, extras: [{ itemId: 20, modelId: 2, price: 0 }] })
+    expect((await approveOffer(gift, WHO, deps)).success).toBe(true)
+    expect(saved.get(gift.id)).toMatchObject({ state: "live", minSpend: 800_000, extras: [{ price: 0, normalPrice: 218_000, cost: 62_000 }] })
   })
 
   it("sends nothing when the same approval arrives twice", async () => {
@@ -72,6 +80,8 @@ describe("approveOffer", () => {
 
   it.each<[string, unknown]>([
     ["a price under the limit", draft({ extras: [{ itemId: 20, modelId: 2, price: 17_900 }] })],
+    ["an extra for free", draft({ extras: [{ itemId: 20, modelId: 2, price: 0 }] })],
+    ["a gift with a price", draft({ minSpend: 800_000 })],
     ["something that is no offer", { hello: 1 }],
   ])("checks again on the server: %s", async (_what, input) => {
     const { deps, saved, calls } = setup()
@@ -96,7 +106,7 @@ describe("approveOffer", () => {
 
 describe("stopSavedOffer", () => {
   const offer = (extra: Partial<StoredOffer> = {}): StoredOffer => ({
-    id: draft().id, name: "Pillow + eye mask", mainItems: [], extras: [], perOrder: 1, startAt: "2026-12-16T06:00:00Z", endAt: "2026-12-30T16:59:00Z",
+    id: draft().id, name: "Pillow + eye mask", mainItems: [], extras: [], perOrder: 1, minSpend: null, startAt: "2026-12-16T06:00:00Z", endAt: "2026-12-30T16:59:00Z",
     createdAt: "2026-12-16T04:00:00Z", state: "live", dealId: 77, message: null, stoppedAt: null, ...extra,
   })
 
