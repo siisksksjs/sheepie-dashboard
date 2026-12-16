@@ -1,8 +1,21 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 
+import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import type { AdDay, AdMetrics, Campaign, CampaignDay, Discount, Keyword, Listing, ModelPrice, Review } from "./client"
 
 export type RunResult = { status: "ok" | "failed" | "skipped"; message?: string; cursor?: unknown }
+
+/** When orders count for an offer of checkout extras, and what its main products are. */
+export type OfferWindow = { id: string; dealId: number; from: Date; until: Date; mainItemIds: number[] }
+export type ExtrasSale = {
+  orderId: string
+  offerId: string
+  itemId: number
+  modelId: number
+  isExtra: boolean
+  quantity: number
+  price: number
+}
 
 /** Reads and writes the insights tables. Every save is an upsert, so running a job twice is safe. */
 export interface InsightsStore {
@@ -21,6 +34,10 @@ export interface InsightsStore {
   /** These two keep only this reading: rows it does not have are dropped. */
   saveModelPrices(readAt: Date, rows: ModelPrice[]): Promise<void>
   saveDiscounts(readAt: Date, rows: Discount[]): Promise<void>
+  /** Offers of checkout extras that reached Shopee. */
+  offerWindows(): Promise<OfferWindow[]>
+  shopeeOrdersSince(since: Date): Promise<{ id: string; orderSn: string; createdAt: Date }[]>
+  saveExtrasSales(rows: ExtrasSale[]): Promise<void>
   /** Listings that were live at the latest reading. */
   liveListingIds(): Promise<number[]>
   startRun(job: string, part: string, runDate: string): Promise<number>
@@ -192,6 +209,51 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
       )
       await dropOlder("shopee_discounts", read_at)
     },
+
+    async offerWindows() {
+      const { data, error } = await supabase
+        .from("shopee_extras_offers")
+        .select("id, deal_id, start_at, end_at, stopped_at, main_items")
+        .not("deal_id", "is", null)
+        .order("created_at")
+      if (error) fail("offerWindows", error)
+      return (data ?? []).map((row) => ({
+        id: row.id as string,
+        dealId: Number(row.deal_id),
+        from: new Date(row.start_at),
+        until: new Date(row.stopped_at ?? row.end_at),
+        mainItemIds: (row.main_items as { itemId: number }[]).map((item) => Number(item.itemId)),
+      }))
+    },
+
+    async shopeeOrdersSince(since) {
+      const { data, error } = await fetchAllRows<{ id: string; order_id: string; external_created_at: string }>(() =>
+        supabase
+          .from("orders")
+          .select("id, order_id, external_created_at")
+          .eq("source", "shopee_api")
+          .gte("external_created_at", since.toISOString())
+          .order("external_created_at")
+          .order("id")
+      )
+      if (error) fail("shopeeOrdersSince", error)
+      return (data ?? []).map((row) => ({ id: row.id, orderSn: row.order_id, createdAt: new Date(row.external_created_at) }))
+    },
+
+    saveExtrasSales: (rows) =>
+      upsert(
+        "shopee_extras_sales",
+        rows.map((row) => ({
+          order_id: row.orderId,
+          offer_id: row.offerId,
+          item_id: row.itemId,
+          model_id: row.modelId,
+          is_extra: row.isExtra,
+          quantity: row.quantity,
+          price: row.price,
+        })),
+        "order_id,offer_id,item_id,model_id,is_extra"
+      ),
 
     async liveListingIds() {
       const latest = await supabase

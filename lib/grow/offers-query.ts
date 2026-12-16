@@ -7,12 +7,17 @@ import { addDays, jakartaDate } from "./dates"
 import { loadCampaignAdDays, loadCampaigns, loadProducts, must } from "./load"
 import { adCostPerOrder, checkOffers, modelLabel, priceRisk, safePrices, type OfferModel, type OfferWarning, type SafePrices } from "./offers"
 import { PRODUCT_ROWS, rowForSku } from "./products"
+import { loadSettings, type GrowSettings } from "./settings"
 
 const AD_WINDOW_DAYS = 28
 
 export type OfferPrice = { key: string; label: string; price: number; safe: SafePrices; risk: ReturnType<typeof priceRisk> }
 
 export type Offers = {
+  settings: GrowSettings
+  /** Every linked option on sale. */
+  models: OfferModel[]
+  stockBySku: ReadonlyMap<string, number>
   /** Each product and pack on sale, at its lowest price when several listings sell it. */
   prices: OfferPrice[]
   warnings: OfferWarning[]
@@ -90,7 +95,7 @@ function toPriceList(models: OfferModel[], bundleSkus: ReadonlySet<string>): Off
 
 /** The latest prices and discounts, and everything about them that needs a look. */
 export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<Offers> {
-  const [{ bundleSkus, costs: savedCosts, names }, kitParts, mapRows, priceRows, discountRows, stockRows, adCost] = await Promise.all([
+  const [{ bundleSkus, costs: savedCosts, names }, kitParts, mapRows, priceRows, discountRows, stockRows, adCost, settings] = await Promise.all([
     loadProducts(supabase),
     supabase
       .from("bundle_compositions")
@@ -108,6 +113,7 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
       .select("sku, current_stock")
       .then((result) => must(result) as { sku: string; current_stock: number }[]),
     loadAdCosts(supabase, now),
+    loadSettings(supabase),
   ])
 
   const costs = withKitCosts(savedCosts, kitParts)
@@ -125,6 +131,7 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
     if (!sku) return []
     const packs = getPackMultiplier(pack_size && isValidPackSize(pack_size) ? pack_size : DEFAULT_PACK_SIZE)
     const unitCost = costs.get(sku)
+    const cost = unitCost ? Number(unitCost) * packs : null
     return [
       {
         itemId,
@@ -140,17 +147,22 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
         packs,
         price: Number(row.current_price),
         stock: Number(row.stock),
-        safe: safePrices(unitCost ? Number(unitCost) * packs : null, adCost(itemId)),
+        cost,
+        safe: safePrices(cost, adCost(itemId), settings),
       },
     ]
   })
 
+  const stockBySku = new Map(stockRows.map((row) => [row.sku, Number(row.current_stock)]))
   return {
+    settings,
+    models,
+    stockBySku,
     prices: toPriceList(models, bundleSkus),
     warnings: checkOffers({
       models,
       discounts: discountRows.map((row) => ({ id: Number(row.discount_id), name: row.name, startAt: row.start_at, endAt: row.end_at, prices: row.prices })),
-      stockBySku: new Map(stockRows.map((row) => [row.sku, Number(row.current_stock)])),
+      stockBySku,
       now,
     }),
     unlinked: onSale.length - models.length,

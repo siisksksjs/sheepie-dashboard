@@ -63,6 +63,7 @@ describe("read-only guard", () => {
     await client.getReviewPage("")
     await client.getBuyerIds(["SN"])
     await client.getKeywords(1)
+    await client.getOrderLines(["SN"])
     await client.listModelPrices()
     await client.listDiscounts(new Date(0))
     expect(new Set(calls.map((c) => `/api/v2/${c.name}`))).toEqual(ALLOWED_PATHS)
@@ -380,5 +381,34 @@ describe("discounts", () => {
   it("accepts an answer without a list only when Shopee says there is no more", async () => {
     expect(await setup(() => ({ response: { more: false } })).client.listDiscounts(SINCE)).toEqual([])
     await expect(setup(() => ({ response: {} })).client.listDiscounts(SINCE)).rejects.toThrow("without its discounts")
+  })
+})
+
+describe("order lines", () => {
+  it("says which lines came from an add-on deal, and asks for nothing about the buyer", async () => {
+    const { calls, client } = setup(() => ({
+      response: {
+        order_list: [
+          {
+            order_sn: "SN1",
+            item_list: [
+              { item_id: 10, model_id: 1, add_on_deal: true, add_on_deal_id: 77, main_item: true, model_quantity_purchased: 1, model_discounted_price: 838000 },
+              { item_id: 20, model_id: 2, add_on_deal: true, add_on_deal_id: 77, main_item: false, model_quantity_purchased: 2, model_discounted_price: 179000 },
+              { item_id: 30, model_id: 3, add_on_deal: false, add_on_deal_id: 0, main_item: false, model_quantity_purchased: 1, model_discounted_price: 88000 },
+            ],
+          },
+        ],
+      },
+    }))
+    expect(await client.getOrderLines(["SN1"])).toEqual(
+      new Map([
+        ["SN1", [
+          { itemId: 10, modelId: 1, dealId: 77, isExtra: false, quantity: 1, price: 838000 },
+          { itemId: 20, modelId: 2, dealId: 77, isExtra: true, quantity: 2, price: 179000 },
+          { itemId: 30, modelId: 3, dealId: null, isExtra: false, quantity: 1, price: 88000 },
+        ]],
+      ])
+    )
+    expect(calls[0].params).toEqual({ order_sn_list: "SN1", response_optional_fields: "item_list" })
   })
 })

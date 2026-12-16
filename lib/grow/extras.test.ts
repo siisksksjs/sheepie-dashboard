@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest"
+
+import {
+  checkDraft, extraProfit, offerStatus, parseDraft, resolveStart, suggestOffer, summarizeExtras,
+  type Draft, type ExtrasCatalog, type OpenOffer,
+} from "./extras"
+
+const NOW = new Date("2026-12-16T07:00:00Z")
+const MASK = { itemId: 20, modelId: 2, label: "Eyemask Apricot", listing: "Eyemask", isKit: false, packs: 1, price: 218_000, cost: 62_000, lowest: 87_000, counted: 153 }
+const catalog: ExtrasCatalog = {
+  listings: [{ itemId: 10, label: "Pillow", price: 838_000 }, { itemId: 20, label: "Eyemask", price: 218_000 }],
+  options: [
+    { itemId: 10, modelId: 1, label: "Pillow", listing: "Pillow", isKit: false, packs: 1, price: 838_000, cost: 257_720, lowest: 358_000, counted: 78 },
+    MASK,
+    { ...MASK, modelId: 3, label: "Eyemask Blue", counted: 60 },
+    { ...MASK, modelId: 4, label: "No cost", cost: null, lowest: null },
+  ],
+}
+const draft = (extra: Partial<Draft> = {}): Draft => ({
+  id: "6d3f1f0e-6c8a-4f0a-9d55-0d5d4c3b2a10",
+  name: "Pillow + eye mask",
+  mainItemIds: [10],
+  extras: [{ itemId: 20, modelId: 2, price: 179_000 }],
+  perOrder: 1,
+  startAt: null,
+  endAt: "2026-12-30T16:59:00.000Z",
+  ...extra,
+})
+const check = (extra: Partial<Draft> = {}, open: OpenOffer[] = []) => checkDraft(draft(extra), catalog, open, NOW)
+
+describe("checkDraft", () => {
+  it("accepts a good offer", () => expect(check()).toEqual([]))
+
+  it.each<[string, Partial<Draft>, RegExp]>([
+    ["no name", { name: "  " }, /name/i],
+    ["a name Shopee refuses", { name: "x".repeat(26) }, /25/],
+    ["no main product", { mainItemIds: [] }, /main product/i],
+    ["a main product that is not on sale", { mainItemIds: [99] }, /not on sale/],
+    ["no extra", { extras: [] }, /extra/i],
+    ["an extra that is not on sale", { extras: [{ itemId: 20, modelId: 99, price: 179_000 }] }, /not on sale/],
+    ["the same listing on both sides", { mainItemIds: [10, 20] }, /main product and an extra/],
+    ["the same extra twice", { extras: [{ itemId: 20, modelId: 2, price: 179_000 }, { itemId: 20, modelId: 2, price: 170_000 }] }, /twice/],
+    ["a price below the limit", { extras: [{ itemId: 20, modelId: 2, price: 86_999 }] }, /87\.000/],
+    ["no price", { extras: [{ itemId: 20, modelId: 2, price: 0 }] }, /price/],
+    ["a price with cents", { extras: [{ itemId: 20, modelId: 2, price: 179_000.5 }] }, /whole/],
+    ["a price that is no discount", { extras: [{ itemId: 20, modelId: 2, price: 218_000 }] }, /218\.000/],
+    ["an unknown cost", { extras: [{ itemId: 20, modelId: 4, price: 179_000 }] }, /cost/],
+    ["too many per order", { perOrder: 101 }, /1 to 100/],
+    ["a start within the hour", { startAt: "2026-12-16T07:59:00.000Z" }, /hour/],
+    ["an end before the start", { startAt: "2026-12-20T00:00:00.000Z", endAt: "2026-12-20T00:30:00.000Z" }, /end/i],
+    ["an end too soon to start at all", { endAt: "2026-12-16T08:30:00.000Z" }, /end/i],
+    ["longer than 6 months", { endAt: "2027-07-01T00:00:00.000Z" }, /6 months/],
+  ])("refuses %s", (_what, extra, message) => {
+    const errors = check(extra)
+    expect(errors).toHaveLength(1)
+    expect(errors[0].replace(/ /g, " ")).toMatch(message)
+  })
+
+  it("refuses a listing that another offer uses at the same time", () => {
+    const other = { name: "Old offer", itemIds: [20], startAt: "2026-12-01T00:00:00Z", endAt: "2026-12-20T00:00:00Z" }
+    expect(check({}, [other])[0]).toMatch(/Eyemask is already in "Old offer" until 20 Dec/)
+    expect(check({ startAt: "2026-12-20T01:00:00.000Z" }, [other])).toEqual([])
+    expect(check({}, [{ ...other, itemIds: [30] }])).toEqual([])
+  })
+})
+
+describe("parseDraft", () => {
+  it("takes exactly what the form sends", () => {
+    expect(parseDraft({ ...draft(), name: " Pillow + eye mask ", more: 1 })).toEqual(draft())
+  })
+  it.each([
+    null, {}, { ...draft(), id: "x" }, { ...draft(), extras: "all" }, { ...draft(), endAt: "soon" },
+    { ...draft(), mainItemIds: ["10"] }, { ...draft(), extras: [{ itemId: 20, modelId: 2, price: "179000" }] }, { ...draft(), perOrder: 1.5 },
+  ])("refuses %j", (input) => expect(parseDraft(input)).toBeNull())
+})
+
+describe("money and time", () => {
+  it("counts what an extra leaves after the fee and its cost", () => {
+    expect(extraProfit(179_000, 62_000, 0.28)).toBe(66_880)
+  })
+  it("starts a little over an hour from now when no start is picked", () => {
+    expect(resolveStart(null, NOW).toISOString()).toBe("2026-12-16T08:05:00.000Z")
+    expect(resolveStart("2026-12-20T00:00:00.000Z", NOW).toISOString()).toBe("2026-12-20T00:00:00.000Z")
+  })
+  it("names where an offer is", () => {
+    const status = (state: "sending" | "live" | "stopped" | "failed" | "unclear", startAt: string, endAt: string, createdAt = NOW.toISOString()) =>
+      offerStatus({ state, startAt, endAt, createdAt }, NOW)
+    expect(status("live", "2026-12-16T08:00:00Z", "2026-12-20T00:00:00Z")).toBe("scheduled")
+    expect(status("live", "2026-12-16T06:00:00Z", "2026-12-20T00:00:00Z")).toBe("running")
+    expect(status("live", "2026-12-01T06:00:00Z", "2026-12-16T07:00:00Z")).toBe("ended")
+    expect(status("stopped", "2026-12-01T06:00:00Z", "2026-12-20T00:00:00Z")).toBe("stopped")
+    expect(status("sending", "2026-12-16T08:00:00Z", "2026-12-20T00:00:00Z")).toBe("sending")
+    // The request was cut off, so nobody knows what Shopee has.
+    expect(status("sending", "2026-12-16T08:00:00Z", "2026-12-20T00:00:00Z", "2026-12-16T06:54:00Z")).toBe("unclear")
+  })
+})
+
+describe("suggestOffer", () => {
+  it("pairs the dearest listing with the single product there is most of", () => {
+    expect(suggestOffer(catalog)).toEqual({ mainItemIds: [10], extras: [{ itemId: 20, modelId: 2, price: 179_000 }] })
+  })
+  it("never suggests below the safe price, a kit, or something nearly gone", () => {
+    const only = (extra: Partial<(typeof catalog.options)[number]>) =>
+      suggestOffer({ ...catalog, options: [{ ...MASK, ...extra }] })
+    expect(only({ lowest: 200_000 })?.extras[0].price).toBe(200_000)
+    expect(only({ lowest: 218_000 })).toBeNull()
+    expect(only({ isKit: true })).toBeNull()
+    expect(only({ packs: 2 })).toBeNull()
+    expect(only({ counted: 19 })).toBeNull()
+    expect(only({ counted: null })).toBeNull()
+  })
+})
+
+describe("summarizeExtras", () => {
+  const extras = [{ itemId: 20, modelId: 2, cost: 62_000 }]
+  const orders = new Map([
+    ["a", { counts: true, feeShare: 0.23 }],
+    ["b", { counts: true, feeShare: null }],
+    ["c", { counts: true, feeShare: 0.2 }],
+    ["d", { counts: false, feeShare: 0.2 }],
+  ])
+  const line = (orderId: string, isExtra: boolean, quantity = 1) =>
+    ({ orderId, itemId: isExtra ? 20 : 10, modelId: isExtra ? 2 : 1, isExtra, quantity, price: isExtra ? 179_000 : 838_000 })
+
+  it("counts orders once, uses each order's own fee, and skips cancelled ones", () => {
+    const lines = [line("a", false), line("a", true), line("b", false), line("b", true, 2), line("c", false), line("d", false), line("d", true), line("gone", true)]
+    expect(summarizeExtras(extras, lines, orders, 0.28)).toEqual({
+      mainOrders: 3,
+      takenOrders: 2,
+      units: 3,
+      // 179,000 x 0.77 - 62,000, and twice 179,000 x 0.72 - 62,000
+      profit: 75_830 + 2 * 66_880,
+    })
+  })
+})

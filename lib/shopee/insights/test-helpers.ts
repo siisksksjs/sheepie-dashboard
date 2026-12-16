@@ -1,3 +1,4 @@
+import type { ExtrasSale, OfferWindow } from "./store"
 import type { AdDay, Campaign, CampaignDay, Discount, InsightsClient, Listing, ModelPrice, Review } from "./client"
 import type { InsightsStore } from "./store"
 
@@ -42,6 +43,7 @@ export function fakeClient(overrides: Partial<InsightsClient> = {}) {
       { itemId: 10, modelId: 1, originalPrice: 289_000, currentPrice: 218_000, stock: 46 },
     ],
     listDiscounts: async () => [],
+    getOrderLines: async () => new Map(),
     ...overrides,
   }
   const client = Object.fromEntries(
@@ -59,7 +61,11 @@ export function fakeClient(overrides: Partial<InsightsClient> = {}) {
 export type FakeRun = { id: number; job: string; part: string; runDate: string; status: string; message?: string; cursor?: unknown }
 
 /** Keeps rows by their natural key, like the real upserts. */
-export function fakeStore(options: { orders?: { id: string; orderSn: string }[] } = {}) {
+export function fakeStore(options: {
+  orders?: { id: string; orderSn: string }[]
+  offers?: OfferWindow[]
+  shopeeOrders?: { id: string; orderSn: string; createdAt: Date }[]
+} = {}) {
   const data = {
     campaigns: new Map<number, Campaign>(),
     campaignDays: new Map<string, CampaignDay>(),
@@ -70,6 +76,8 @@ export function fakeStore(options: { orders?: { id: string; orderSn: string }[] 
     keywords: new Map<string, unknown>(),
     buyers: new Map<string, string | null>(),
     modelPrices: null as { readAt: Date; rows: ModelPrice[] } | null,
+    extrasSales: [] as ExtrasSale[],
+    ordersAskedSince: null as Date | null,
     discounts: null as { readAt: Date; rows: Discount[] } | null,
     runs: [] as FakeRun[],
   }
@@ -88,6 +96,12 @@ export function fakeStore(options: { orders?: { id: string; orderSn: string }[] 
     ordersWithoutBuyer: async (limit) => (options.orders ?? []).filter((o) => !data.buyers.has(o.id)).slice(0, limit),
     saveBuyers: async (rows) => rows.forEach((row) => data.buyers.set(row.orderId, row.buyerKey)),
     saveModelPrices: async (readAt, rows) => void (data.modelPrices = { readAt, rows }),
+    offerWindows: async () => options.offers ?? [],
+    shopeeOrdersSince: async (since) => {
+      data.ordersAskedSince = since
+      return (options.shopeeOrders ?? []).filter((order) => order.createdAt >= since)
+    },
+    saveExtrasSales: async (rows) => void data.extrasSales.push(...rows),
     saveDiscounts: async (readAt, rows) => void (data.discounts = { readAt, rows }),
     liveListingIds: async () => [10, 20],
     startRun: async (job, part, runDate) => data.runs.push({ id: data.runs.length + 1, job, part, runDate, status: "running" }),

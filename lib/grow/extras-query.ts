@@ -1,0 +1,184 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
+
+import { fetchAllRows } from "@/lib/supabase/fetch-all"
+import { isQualifyingSalesStatus } from "@/supabase/functions/_shared/sales-metrics"
+import {
+  offerStatus, suggestOffer, summarizeExtras,
+  type Draft, type ExtrasCatalog, type ExtrasResult, type OfferState, type OfferStatus, type OpenOffer,
+} from "./extras"
+import { must } from "./load"
+import { modelLabel } from "./offers"
+import { loadOffers, type Offers } from "./offers-query"
+import { rowForListing, rowLabel } from "./products"
+import type { GrowSettings } from "./settings"
+
+export type SentExtra = { itemId: number; modelId: number; label: string; price: number; normalPrice: number; cost: number }
+export type ExtrasOffer = {
+  id: string
+  name: string
+  mainItems: { itemId: number; label: string }[]
+  extras: SentExtra[]
+  perOrder: number
+  startAt: string
+  endAt: string
+  stoppedAt: string | null
+  status: OfferStatus
+  message: string | null
+  result: ExtrasResult
+  log: { id: number; at: string; who: string; what: string }[]
+}
+export type Extras = {
+  settings: GrowSettings
+  catalog: ExtrasCatalog
+  /** Newest first. */
+  offers: ExtrasOffer[]
+  /** The ones that keep their products busy. */
+  open: OpenOffer[]
+  suggestion: Pick<Draft, "mainItemIds" | "extras"> | null
+}
+
+type OfferRow = {
+  id: string
+  name: string
+  main_items: { itemId: number; label: string }[]
+  extras: SentExtra[]
+  per_order: number
+  start_at: string
+  end_at: string
+  state: OfferState
+  message: string | null
+  created_at: string
+  stopped_at: string | null
+}
+type LogRow = { id: number; offer_id: string | null; at: string; who: string; what: string }
+type SaleRow = {
+  order_id: string
+  offer_id: string
+  item_id: number
+  model_id: number
+  is_extra: boolean
+  quantity: number
+  price: number
+  orders: { status: string; channel_fees: number | null; order_line_items: { quantity: number; selling_price: number }[] | null }
+}
+
+const OPEN: OfferStatus[] = ["sending", "scheduled", "running", "unclear"]
+
+async function loadCatalog(supabase: SupabaseClient, { models, stockBySku }: Offers): Promise<ExtrasCatalog> {
+  const titleRows = must(
+    await fetchAllRows<{ item_id: number; item_name: string | null }>(() =>
+      supabase.from("shopee_listing_map").select("item_id, item_name").order("item_id").order("model_id")
+    )
+  )
+  const titles = new Map(titleRows.map((row) => [Number(row.item_id), row.item_name]))
+  const byListing = new Map<number, Offers["models"]>()
+  for (const model of models) byListing.set(model.itemId, [...(byListing.get(model.itemId) ?? []), model])
+
+  const labels = new Map<number, string>()
+  const used = new Set<string>()
+  for (const [itemId, options] of byListing) {
+    const title = titles.get(itemId) || `Listing ${itemId}`
+    const row = rowForListing(options.map((option) => option.sku), new Set(options.filter((option) => option.isKit).map((option) => option.sku)))
+    // Kits and mixed listings are only told apart by their title in Shopee.
+    const isPlain = row !== null && row !== "kits" && row !== "other"
+    const label = isPlain ? rowLabel(row) : title
+    labels.set(itemId, used.has(label) ? `${label} (${isPlain ? title : itemId})` : label)
+    used.add(label)
+  }
+  return {
+    listings: [...byListing].map(([itemId, options]) => {
+      const singles = options.filter((option) => option.packs === 1 && !option.isKit).map((option) => option.price)
+      return { itemId, label: labels.get(itemId)!, price: singles.length > 0 ? Math.min(...singles) : null }
+    }),
+    options: models.map((model) => ({
+      itemId: model.itemId,
+      modelId: model.modelId,
+      label: modelLabel(model),
+      listing: labels.get(model.itemId)!,
+      isKit: model.isKit,
+      packs: model.packs,
+      price: model.price,
+      cost: model.cost,
+      lowest: model.safe.asExtra,
+      counted: model.isKit ? null : (stockBySku.get(model.sku) ?? null),
+    })),
+  }
+}
+
+/** Shopee's share of a whole order; null until Shopee has reported its fees. */
+function feeShare({ channel_fees, order_line_items }: SaleRow["orders"]): number | null {
+  const sales = (order_line_items ?? []).reduce((sum, line) => sum + Number(line.selling_price) * Number(line.quantity), 0)
+  return Number(channel_fees) > 0 && sales > 0 ? Number(channel_fees) / sales : null
+}
+
+async function loadSavedOffers(supabase: SupabaseClient, feeRate: number, now: Date): Promise<ExtrasOffer[]> {
+  const [rows, logRows, saleRows] = await Promise.all([
+    supabase
+      .from("shopee_extras_offers")
+      .select("id, name, main_items, extras, per_order, start_at, end_at, state, message, created_at, stopped_at")
+      .order("created_at", { ascending: false })
+      .then((result) => must(result) as OfferRow[]),
+    fetchAllRows<LogRow>(() => supabase.from("shopee_extras_log").select("id, offer_id, at, who, what").order("id")).then(must),
+    fetchAllRows(() =>
+      supabase
+        .from("shopee_extras_sales")
+        .select("order_id, offer_id, item_id, model_id, is_extra, quantity, price, orders(status, channel_fees, order_line_items(quantity, selling_price))")
+        .order("order_id")
+        .order("offer_id")
+        .order("item_id")
+        .order("model_id")
+        .order("is_extra")
+    ).then((result) => must(result) as unknown as SaleRow[]),
+  ])
+  const orders = new Map(
+    saleRows.map((row) => [row.order_id, { counts: isQualifyingSalesStatus(row.orders.status), feeShare: feeShare(row.orders) }])
+  )
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    mainItems: row.main_items,
+    extras: row.extras,
+    perOrder: row.per_order,
+    startAt: row.start_at,
+    endAt: row.end_at,
+    stoppedAt: row.stopped_at,
+    status: offerStatus({ state: row.state, startAt: row.start_at, endAt: row.end_at, createdAt: row.created_at }, now),
+    message: row.message,
+    result: summarizeExtras(
+      row.extras,
+      saleRows
+        .filter((sale) => sale.offer_id === row.id)
+        .map((sale) => ({
+          orderId: sale.order_id,
+          itemId: Number(sale.item_id),
+          modelId: Number(sale.model_id),
+          isExtra: sale.is_extra,
+          quantity: Number(sale.quantity),
+          price: Number(sale.price),
+        })),
+      orders,
+      feeRate
+    ),
+    log: logRows.filter((entry) => entry.offer_id === row.id).map(({ id, at, who, what }) => ({ id: Number(id), at, who, what })),
+  }))
+}
+
+/** Everything about checkout extras. Pass `loaded` when the offers are already read. */
+export async function loadExtras(supabase: SupabaseClient, now: Date, loaded?: Offers): Promise<Extras> {
+  const all = loaded ?? (await loadOffers(supabase, now))
+  const [catalog, offers] = await Promise.all([loadCatalog(supabase, all), loadSavedOffers(supabase, all.settings.feeRate, now)])
+  const open = offers
+    .filter((offer) => OPEN.includes(offer.status))
+    .map((offer) => ({
+      name: offer.name,
+      itemIds: [...new Set([...offer.mainItems, ...offer.extras].map((item) => item.itemId))],
+      startAt: offer.startAt,
+      endAt: offer.endAt,
+    }))
+  const busy = new Set(open.flatMap((offer) => offer.itemIds))
+  const free = {
+    listings: catalog.listings.filter((listing) => !busy.has(listing.itemId)),
+    options: catalog.options.filter((option) => !busy.has(option.itemId)),
+  }
+  return { settings: all.settings, catalog, offers, open, suggestion: suggestOffer(free) }
+}

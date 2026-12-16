@@ -256,3 +256,52 @@ describe("offers", () => {
     expect(data.discounts).toBeNull()
   })
 })
+
+describe("extras", () => {
+  const offer = { id: "o1", dealId: 77, from: new Date("2026-12-10T00:00:00Z"), until: new Date("2026-12-14T00:00:00Z"), mainItemIds: [10] }
+  const order = (id: string, createdAt: string) => ({ id, orderSn: `SN-${id}`, createdAt: new Date(createdAt) })
+  const line = (itemId: number, dealId: number | null, isExtra: boolean, quantity = 1) =>
+    ({ itemId, modelId: itemId * 10, dealId, isExtra, quantity, price: isExtra ? 179_000 : 838_000 })
+
+  it("asks Shopee nothing while there are no offers", async () => {
+    const { error, calls } = await run(part("extras"))
+    expect(error).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it("saves main products sold while the offer ran, and every extra of the deal", async () => {
+    const store = fakeStore({
+      offers: [offer],
+      shopeeOrders: [order("a", "2026-12-11T00:00:00Z"), order("b", "2026-12-12T00:00:00Z"), order("c", "2026-12-14T00:00:01Z"), order("d", "2026-12-12T00:00:00Z")],
+    })
+    const client = fakeClient({
+      getOrderLines: async () =>
+        new Map([
+          // The same extra on two lines is one row.
+          ["SN-a", [line(10, 77, false), line(20, 77, true), line(20, 77, true, 2)]],
+          ["SN-b", [line(10, null, false), line(20, null, false)]],
+          // Too late for the offer.
+          ["SN-c", [line(10, null, false)]],
+          // Another deal's extra.
+          ["SN-d", [line(30, 5, true)]],
+        ]),
+    })
+    const { error, data, calls } = await run(part("extras"), { client, store })
+    expect(error).toBeNull()
+    expect(calls.map((c) => c.args)).toEqual([[["SN-a", "SN-b", "SN-c", "SN-d"]]])
+    expect(data.extrasSales).toEqual([
+      { orderId: "a", offerId: "o1", itemId: 10, modelId: 100, isExtra: false, quantity: 1, price: 838_000 },
+      { orderId: "a", offerId: "o1", itemId: 20, modelId: 200, isExtra: true, quantity: 3, price: 179_000 },
+      { orderId: "b", offerId: "o1", itemId: 10, modelId: 100, isExtra: false, quantity: 1, price: 838_000 },
+    ])
+  })
+
+  it("looks back 30 days at most", async () => {
+    const store = fakeStore({ offers: [{ ...offer, from: new Date("2026-06-01T00:00:00Z"), until: new Date("2026-12-31T00:00:00Z") }] })
+    await run(part("extras"), { store })
+    expect(store.data.ordersAskedSince).toEqual(new Date("2026-11-14T22:30:00Z"))
+    const old = fakeStore({ offers: [{ ...offer, from: new Date("2026-06-01T00:00:00Z"), until: new Date("2026-10-01T00:00:00Z") }] })
+    await run(part("extras"), { store: old })
+    expect(old.data.ordersAskedSince).toBeNull()
+  })
+})

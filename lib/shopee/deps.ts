@@ -6,7 +6,7 @@ import { createShopeeStore } from "./store"
 import type { SyncDeps } from "./sync"
 
 /** Shopee API client from SHOPEE_PARTNER_ID / SHOPEE_PARTNER_KEY. Throws if either is missing. */
-export function createShopeeClientFromEnv(): ReturnType<typeof createShopeeClient> {
+export function createShopeeClientFromEnv(fetchImpl?: typeof fetch): ReturnType<typeof createShopeeClient> {
   const rawPartnerId = process.env.SHOPEE_PARTNER_ID ?? ""
   const partnerKey = process.env.SHOPEE_PARTNER_KEY ?? ""
   const partnerId = /^\d+$/.test(rawPartnerId) ? Number(rawPartnerId) : NaN
@@ -18,7 +18,7 @@ export function createShopeeClientFromEnv(): ReturnType<typeof createShopeeClien
     throw new Error("SHOPEE_PARTNER_KEY must be set")
   }
 
-  return createShopeeClient({ partnerId, partnerKey })
+  return createShopeeClient({ partnerId, partnerKey, fetchImpl })
 }
 
 /** Production wiring for the Shopee routes: env client, service-role store, wall clock. */

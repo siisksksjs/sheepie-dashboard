@@ -10,7 +10,7 @@ const HOUR = 3_600_000
 
 /** A good morning: every daily part, and the hourly read at 07:20. */
 const okRuns = (date: string) =>
-  ["ads", "listings", "reviews", "buyers", "offers", "ads_hourly"].map((part, i) => ({
+  ["ads", "listings", "reviews", "buyers", "offers", "extras", "ads_hourly"].map((part, i) => ({
     id: i + 1, part, run_date: date, status: "ok", message: null, started_at: `${date}T00:20:00Z`,
   }))
 
@@ -28,6 +28,7 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     shopee_discounts: [],
     stock_on_hand: [],
     bundle_compositions: [],
+    grow_settings: [],
     shopee_insight_runs: okRuns(TODAY),
     grow_alerts: [],
     ...overrides,

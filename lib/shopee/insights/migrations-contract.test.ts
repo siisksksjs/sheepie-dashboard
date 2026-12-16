@@ -72,3 +72,17 @@ describe("shopee offers migration", () => {
     expect(sql).toMatch(new RegExp(`ON ${table} FOR SELECT TO authenticated USING \\(true\\)`))
   })
 })
+
+describe("shopee extras migration", () => {
+  it.each(["grow_settings", "shopee_extras_offers", "shopee_extras_log", "shopee_extras_sales"])(
+    "%s is readable by signed-in users and changed only by the server",
+    async (table) => {
+      const sql = await readFile("supabase/migrations/20261216000200_add_shopee_extras.sql", "utf8")
+      expect(sql).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`)
+      expect(sql).toContain(`REVOKE ALL ON ${table} FROM PUBLIC, anon, authenticated`)
+      expect(sql).toContain(`GRANT ALL ON ${table} TO service_role`)
+      expect(sql).toContain(`GRANT SELECT ON ${table} TO authenticated`)
+      expect(sql).not.toMatch(new RegExp(`GRANT (INSERT|UPDATE|DELETE|ALL)[^;]* ON ${table} TO authenticated`))
+    }
+  )
+})

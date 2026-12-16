@@ -24,13 +24,14 @@ const LOW_STARS = 3
 const REVIEW_NEWS_DAYS = 3
 const CONVERSION_QUIET_HOURS = 14 * 24
 const BALANCE_QUIET_HOURS = 24
-const DAILY_PARTS = ["ads", "listings", "reviews", "buyers", "offers"]
+const DAILY_PARTS = ["ads", "listings", "reviews", "buyers", "offers", "extras"]
 const PART_LABELS: Record<string, string> = {
   ads: "Ads",
   listings: "Listings",
   reviews: "Reviews",
   buyers: "Buyers",
   offers: "Prices and discounts",
+  extras: "Checkout extras",
   keywords: "Keywords",
   ads_hourly: "Hourly ad check",
 }

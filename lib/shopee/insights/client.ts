@@ -71,6 +71,15 @@ export type Review = {
   createdAt: Date
 }
 /** One option of a listing. `modelId` is 0 for a listing without options. */
+export type OrderLine = {
+  itemId: number
+  modelId: number
+  /** The add-on deal the line was bought in, if any. */
+  dealId: number | null
+  isExtra: boolean
+  quantity: number
+  price: number
+}
 export type ModelPrice = {
   itemId: number
   modelId: number
@@ -394,6 +403,31 @@ export function createInsightsClient(
         }
       }
       return buyers
+    },
+
+    /** What each order bought, and which lines came from an add-on deal. */
+    async getOrderLines(orderSns: string[]): Promise<Map<string, OrderLine[]>> {
+      const orders = new Map<string, OrderLine[]>()
+      for (const batch of chunk(orderSns, ORDER_BATCH)) {
+        const page = await readObject("order/get_order_detail", {
+          order_sn_list: batch.join(","),
+          response_optional_fields: "item_list",
+        })
+        for (const order of rows(page.order_list, "orders")) {
+          orders.set(
+            text(order.order_sn),
+            rows(order.item_list, "order lines").map((line) => ({
+              itemId: num(line.item_id),
+              modelId: num(line.model_id),
+              dealId: line.add_on_deal ? num(line.add_on_deal_id) : null,
+              isExtra: Boolean(line.add_on_deal) && !line.main_item,
+              quantity: num(line.model_quantity_purchased),
+              price: num(line.model_discounted_price),
+            }))
+          )
+        }
+      }
+      return orders
     },
 
     async getKeywords(itemId: number): Promise<Keyword[]> {

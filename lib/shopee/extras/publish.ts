@@ -1,0 +1,130 @@
+import { formatMoment } from "@/lib/grow/format"
+import { ShopeeApiError } from "../client"
+import type { DealRead, ExtrasClient, OpenDeal } from "./client"
+
+export type OfferToSend = {
+  name: string
+  start: Date
+  end: Date
+  perOrder: number
+  mainItemIds: number[]
+  extras: { itemId: number; modelId: number; price: number }[]
+}
+/**
+ * failed: nothing is left on Shopee. unclear: something may be, so a person
+ * has to look or press Stop. `dealId` is null when there is no known deal.
+ */
+export type SendResult = { state: "live" | "failed" | "unclear"; dealId: number | null; message: string | null }
+
+/** A problem found here, in words meant for the screen. */
+class OfferProblem extends Error {}
+
+/** Shopee's side broke, so what it did is anyone's guess. */
+const FAULTS = /^(http_|error_(server|network|inner|unknown|data))/
+
+/** Shopee looked at the request and said no, so it did nothing. */
+function isRefusal(error: unknown): error is ShopeeApiError {
+  return error instanceof ShopeeApiError && !FAULTS.test(error.code)
+}
+
+/** What went wrong, without addresses or tokens. */
+export function explain(error: unknown): string {
+  if (error instanceof OfferProblem) return error.message
+  if (!isRefusal(error)) return "The connection to Shopee failed before the offer was complete."
+  const said = error.message.slice(error.message.indexOf(" - ") + 3).replace(/https?:\/\/\S+/g, "[address]").trim()
+  return `Shopee said: ${said || error.code}`
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join()
+
+function difference(offer: OfferToSend, deal: DealRead): string | null {
+  const second = (date: Date) => Math.floor(date.getTime() / 1000)
+  if (!deal.isDiscount) return "the kind of deal"
+  if (second(deal.start) !== second(offer.start) || second(deal.end) !== second(offer.end)) return "the dates"
+  if (deal.perOrder !== offer.perOrder) return "the number of extras per order"
+  if (!sameSet(deal.mainItemIds.map(String), offer.mainItemIds.map(String))) return "the main products"
+  const wanted = offer.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`)
+  return sameSet(deal.extras.map((extra) => `${extra.itemId}:${extra.modelId}:${extra.price}`), wanted) ? null : "the extras and their prices"
+}
+
+async function refuseOverlap(offer: OfferToSend, open: OpenDeal[], client: ExtrasClient): Promise<void> {
+  const items = new Set([...offer.mainItemIds, ...offer.extras.map((extra) => extra.itemId)])
+  for (const deal of open) {
+    if (deal.start >= offer.end || deal.end <= offer.start) continue
+    if (!(await client.dealItemIds(deal.dealId)).some((id) => items.has(id))) continue
+    throw new OfferProblem(
+      `"${deal.name}" on Shopee already uses one of these products until ${formatMoment(deal.end.toISOString())}. ` +
+        "Stop that one first, or pick other dates."
+    )
+  }
+}
+
+/**
+ * Takes a deal off Shopee: deleted before it starts, ended after. Trying both
+ * covers a deal that starts right now. Resolves only when it is really gone.
+ */
+async function removeDeal(dealId: number, started: boolean, client: ExtrasClient): Promise<void> {
+  const ways = started ? [client.endDeal, client.deleteDeal] : [client.deleteDeal, client.endDeal]
+  let problem: unknown
+  for (const way of ways) {
+    try {
+      return await way(dealId)
+    } catch (error) {
+      problem ??= error
+    }
+  }
+  if ((await client.listOpenDeals()).some((deal) => deal.dealId === dealId)) throw problem
+}
+
+const isSame = (deal: OpenDeal, offer: { name: string; start: Date }) =>
+  deal.name === offer.name && Math.floor(deal.start.getTime() / 1000) === Math.floor(offer.start.getTime() / 1000)
+
+/**
+ * Puts an offer on Shopee and reads it back. Anything that is not exactly as
+ * approved is taken off again before it can start. `onCreated` must save the
+ * deal's ID, so it can still be found if this is cut off.
+ */
+export async function publishOffer(
+  offer: OfferToSend,
+  { client, onCreated }: { client: ExtrasClient; onCreated: (dealId: number) => Promise<void> }
+): Promise<SendResult> {
+  let before: OpenDeal[]
+  try {
+    before = await client.listOpenDeals()
+    await refuseOverlap(offer, before, client)
+  } catch (error) {
+    return { state: "failed", dealId: null, message: explain(error) }
+  }
+
+  let dealId: number | null = null
+  try {
+    dealId = await client.createDeal(offer)
+    await onCreated(dealId)
+    await client.addMainItems(dealId, offer.mainItemIds)
+    await client.addExtras(dealId, offer.extras.map((extra) => ({ ...extra, limit: offer.perOrder })))
+    const changed = difference(offer, await client.readDeal(dealId))
+    if (changed) throw new OfferProblem(`Shopee did not save ${changed} as approved, so the offer was taken off again.`)
+    return { state: "live", dealId, message: null }
+  } catch (error) {
+    const message = explain(error)
+    if (dealId === null && isRefusal(error)) return { state: "failed", dealId: null, message }
+    try {
+      // Without an answer, the deal may still have been made.
+      const known = new Set(before.map((deal) => deal.dealId))
+      dealId ??= (await client.listOpenDeals()).find((deal) => !known.has(deal.dealId) && isSame(deal, offer))?.dealId ?? null
+      if (dealId !== null) await removeDeal(dealId, false, client)
+      return { state: "failed", dealId: null, message }
+    } catch {
+      return { state: "unclear", dealId, message: `${message} It may still be on Shopee.` }
+    }
+  }
+}
+
+/** Resolves when the offer is off Shopee, also when it was never there. */
+export async function stopOffer(
+  offer: { dealId: number | null; name: string; start: Date },
+  { client, now }: { client: ExtrasClient; now: () => Date }
+): Promise<void> {
+  const dealId = offer.dealId ?? (await client.listOpenDeals()).find((deal) => isSame(deal, offer))?.dealId
+  if (dealId !== undefined) await removeDeal(dealId, offer.start <= now(), client)
+}

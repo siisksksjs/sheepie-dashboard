@@ -2,13 +2,15 @@ import { addDays, jakartaDate, mondayOf } from "@/lib/grow/dates"
 import { ShopeeApiError } from "../client"
 import { buyerKey } from "./buyer-key"
 import type { Campaign, InsightsClient } from "./client"
-import type { InsightsStore } from "./store"
+import type { ExtrasSale, InsightsStore } from "./store"
 
 const RECENT_DAYS = 7
 const WINDOW_DAYS = 28
 const HISTORY_MONTHS = 6
 /** How long ago a discount may have ended and still be worth a warning. */
 const ENDED_DISCOUNT_DAYS = 14
+/** Long enough to see an order that was paid or changed late. */
+const EXTRAS_DAYS = 30
 const BUYER_ORDERS_PER_RUN = 500
 /** This many orders without a single buyer means Shopee stopped sending them. */
 const SUSPICIOUS_BLANKS = 3
@@ -130,12 +132,44 @@ const offers: Part = async ({ client, store, now }) => {
   await store.saveDiscounts(readAt, await client.listDiscounts(since))
 }
 
-export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers" | "offers"; run: Part }[] = [
+/** Who bought a main product while an offer of extras ran, and who took the extra. */
+const extras: Part = async ({ client, store, now }) => {
+  const earliest = now().getTime() - EXTRAS_DAYS * 86_400_000
+  const offers = (await store.offerWindows()).filter((offer) => offer.until.getTime() >= earliest)
+  if (offers.length === 0) return
+  const since = new Date(Math.max(earliest, Math.min(...offers.map((offer) => offer.from.getTime()))))
+  const orders = await store.shopeeOrdersSince(since)
+  if (orders.length === 0) return
+  const lines = await client.getOrderLines(orders.map((order) => order.orderSn))
+
+  const sales = new Map<string, ExtrasSale>()
+  for (const order of orders) {
+    for (const line of lines.get(order.orderSn) ?? []) {
+      for (const offer of offers) {
+        const inDeal = line.dealId === offer.dealId
+        const isMain = offer.mainItemIds.includes(line.itemId) && order.createdAt >= offer.from && order.createdAt <= offer.until
+        if (!inDeal && !isMain) continue
+        const isExtra = inDeal && line.isExtra
+        const key = [order.id, offer.id, line.itemId, line.modelId, isExtra].join()
+        const known = sales.get(key)
+        if (known) known.quantity += line.quantity
+        else {
+          const { itemId, modelId, quantity, price } = line
+          sales.set(key, { orderId: order.id, offerId: offer.id, itemId, modelId, isExtra, quantity, price })
+        }
+      }
+    }
+  }
+  if (sales.size > 0) await store.saveExtrasSales([...sales.values()])
+}
+
+export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers" | "offers" | "extras"; run: Part }[] = [
   { name: "ads", run: ads },
   { name: "listings", run: listings },
   { name: "reviews", run: reviews },
   { name: "buyers", run: buyers },
   { name: "offers", run: offers },
+  { name: "extras", run: extras },
 ]
 
 /** Today's spend, with fresh budgets, for the pace alerts. */

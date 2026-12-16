@@ -15,6 +15,7 @@ const model = (extra: Partial<OfferModel> = {}): OfferModel => ({
   parts: [{ sku: "Lumi-001", name: "LumiCloud Eyemask Blue" }],
   packs: 1,
   price: 218_000,
+  cost: 64_308,
   stock: 46,
   safe: { withAds: 153_000, asExtra: 90_000 },
   ...extra,
@@ -39,6 +40,12 @@ describe("safePrices", () => {
 
   it("does not round up a price that is already exact", () => {
     expect(safePrices(72_000, 0)).toEqual({ withAds: 100_000, asExtra: 100_000 })
+  })
+
+  it("uses the fee and packaging that are set, with packaging only once per order", () => {
+    const settings = { feeRate: 0.2, packagingCost: 4_000 }
+    expect(safePrices(64_000, 12_000, settings)).toEqual({ withAds: 100_000, asExtra: 80_000 })
+    expect(safePrices(64_000, null, settings)).toEqual({ withAds: null, asExtra: 80_000 })
   })
 
   it("is unknown without a product cost, and only the ads price without an ad cost", () => {

@@ -1,11 +1,7 @@
 import { formatCurrency } from "@/lib/utils"
 import { formatMoment } from "./format"
+import { DEFAULT_SETTINGS, type GrowSettings } from "./settings"
 
-/**
- * What Shopee may keep from an order. The middle order pays about 23%, but
- * affiliate and voucher costs push some higher; 28% covers about 95% of them.
- */
-export const CAUTIOUS_FEE_RATE = 0.28
 const PRICE_STEP = 1_000
 /** Fewer orders from ads than this make the cost of one order a guess. */
 const MIN_AD_ORDERS = 10
@@ -36,6 +32,8 @@ export type OfferModel = {
   parts: { sku: string; name: string }[]
   packs: number
   price: number
+  /** Product cost of the whole option; null when it is not filled in. */
+  cost: number | null
   /** What Shopee still offers for sale. */
   stock: number
   safe: SafePrices
@@ -57,11 +55,12 @@ export type OfferWarning = {
   text: string
 }
 
-export function safePrices(cost: number | null, adCost: number | null): SafePrices {
+export function safePrices(cost: number | null, adCost: number | null, settings: GrowSettings = DEFAULT_SETTINGS): SafePrices {
+  // An extra goes in a parcel that is already packed, so packaging only counts for a whole order.
   // A product cost of zero is a cost nobody filled in.
   if (!cost) return { withAds: null, asExtra: null }
-  const lowest = (toCover: number) => Math.ceil(Number((toCover / (1 - CAUTIOUS_FEE_RATE) / PRICE_STEP).toFixed(6))) * PRICE_STEP
-  return { withAds: adCost === null ? null : lowest(cost + adCost), asExtra: lowest(cost) }
+  const lowest = (toCover: number) => Math.ceil(Number((toCover / (1 - settings.feeRate) / PRICE_STEP).toFixed(6))) * PRICE_STEP
+  return { withAds: adCost === null ? null : lowest(cost + adCost + settings.packagingCost), asExtra: lowest(cost) }
 }
 
 export function adCostPerOrder(spend: number, orders: number): number | null {

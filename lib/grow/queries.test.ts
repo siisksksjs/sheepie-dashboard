@@ -390,6 +390,7 @@ describe("getOffersTab", () => {
           ],
           shopee_discounts: [],
           bundle_compositions: [],
+          grow_settings: [],
           stock_on_hand: [{ sku: "Lumi-001", current_stock: 0 }],
           shopee_insight_runs: [
             { id: 1, part: "offers", status: "ok", message: null, started_at: "2026-12-14T22:31:00Z", finished_at: "2026-12-14T22:31:20Z" },

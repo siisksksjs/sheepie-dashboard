@@ -27,6 +27,7 @@ function load(overrides: Record<string, Record<string, unknown>[]> = {}, failing
     ],
     shopee_model_prices: [price(10, 1, 218_000), price(10, 2, 426_000), price(10, 3, 306_000), price(20, 0, 299_000), price(30, 0, 250_000), price(99, 9, 1)],
     bundle_compositions: [],
+    grow_settings: [],
     shopee_discounts: [],
     shopee_ad_campaigns: [
       { campaign_id: 1, item_ids: [10], status: "ongoing" },
@@ -63,7 +64,7 @@ describe("loadOffers", () => {
   })
 
   it("has nothing to show before the first reading", async () => {
-    expect(await load({ shopee_model_prices: [] })).toEqual({ prices: [], warnings: [], unlinked: 0, readAt: null })
+    expect(await load({ shopee_model_prices: [] })).toMatchObject({ prices: [], warnings: [], unlinked: 0, readAt: null })
   })
 
   it("takes a kit's cost from its parts, since the saved cost can be old", async () => {
@@ -77,6 +78,13 @@ describe("loadOffers", () => {
     expect(await kit(parts(2))).toBe(268_000)
     // A part without a cost: the old saved cost would look safe when it is not.
     expect(await kit([...parts(2), { bundle_sku: "Kit", component_sku: "Cervi-002", quantity: 1 }])).toBeNull()
+  })
+
+  it("uses the saved fee and packaging cost", async () => {
+    const { prices, settings } = await load({ grow_settings: [{ id: true, fee_percent: 20, packaging_cost: 5_000 }] })
+    expect(settings).toEqual({ feeRate: 0.2, packagingCost: 5_000 })
+    // (64,308 + 45,337 + 5,000) / 0.8 and 64,308 / 0.8
+    expect(prices.find(({ key }) => key === "Lumi-001:1")?.safe).toEqual({ withAds: 144_000, asExtra: 81_000 })
   })
 
   it("leaves out options Shopee has no stock of", async () => {
