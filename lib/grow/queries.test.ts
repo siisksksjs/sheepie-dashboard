@@ -194,7 +194,7 @@ describe("getFreshness", () => {
 describe("getAdsTab", () => {
   it("has no balance and no days left before the first read", async () => {
     serve()
-    expect(await getAdsTab(NOW)).toMatchObject({ balance: null, daysLeft: null, campaigns: [], trend: [] })
+    expect(await getAdsTab(NOW)).toMatchObject({ balance: null, daysLeft: null, campaigns: [], trend: [], totalRoas: null })
   })
 
   it("works out days left from the last 7 complete days", async () => {
@@ -225,9 +225,30 @@ describe("getAdsTab", () => {
       ],
     })
     expect((await getAdsTab(NOW)).campaigns).toEqual([
-      { id: 2, name: "Campaign 2", rowLabel: "No single product", status: "ongoing", budget: 150_000, spendToday: 500, spend28: 2_000, sales28: 4_000 },
-      { id: 1, name: "Campaign 1", rowLabel: "LumiCloud eye mask", status: "paused", budget: 150_000, spendToday: null, spend28: 7_000, sales28: 4_000 },
+      { id: 2, name: "Campaign 2", rowLabel: "No single product", status: "ongoing", budget: 150_000, spendToday: 500, spend28: 2_000, sales28: 4_000, roas: { roas: 2, breakEven: null, verdict: null } },
+      { id: 1, name: "Campaign 1", rowLabel: "LumiCloud eye mask", status: "paused", budget: 150_000, spendToday: null, spend28: 7_000, sales28: 4_000, roas: { roas: 4_000 / 7_000, breakEven: null, verdict: null } },
     ])
+  })
+
+  it("compares each campaign's ROAS with what its product keeps from a sale over the same 28 days", async () => {
+    serve({
+      orders: [
+        order(1, "2026-12-14"),
+        order(2, "2026-11-17"),
+        // Outside the 28 days: today, and the day before they start.
+        order(3, TODAY, { channel_fees: 90_000 }),
+        order(4, "2026-11-16", { channel_fees: 90_000 }),
+      ],
+      shopee_ad_campaigns: [campaign(1)],
+      shopee_ad_daily: [
+        { campaign_id: 1, ...adRow("2026-12-14", 1_000), clicks: 100 },
+        { campaign_id: 1, ...adRow(TODAY, 9_000), clicks: 900 },
+      ],
+      shopee_ad_shop_daily: [adRow("2026-12-14", 2_000), adRow(TODAY, 9_000)],
+    })
+    const tab = await getAdsTab(NOW)
+    expect(tab.campaigns[0].roas).toEqual({ roas: 4, breakEven: 100_000 / 60_000, verdict: "above" })
+    expect(tab.totalRoas).toBe(2)
   })
 })
 

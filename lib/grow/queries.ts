@@ -27,6 +27,7 @@ import { balanceRunway } from "./pace"
 import { PRODUCT_ROWS, rowForSku, rowLabel, type ProductRowKey } from "./products"
 import { buildProfit, type ProfitReport } from "./profit"
 import { reviewTopics, type ReviewTopic } from "./reviews"
+import { checkRoas, type RoasCheck } from "./roas"
 
 const RECAPS = 6
 /** Enough ordinary days before the oldest shown event: 28, plus the sale days skipped among them. */
@@ -182,6 +183,8 @@ export type AdsTabCampaign = {
   spend28: number
   /** Shopee's "broad" sales: any product bought within its window after an ad click. */
   sales28: number
+  /** Over the same 28 days, against what the product keeps from each sale. */
+  roas: RoasCheck
 }
 
 function toAdDay(row: ShopeeAdShopDailyRow): AdDay {
@@ -203,6 +206,8 @@ export async function getAdsTab(now: Date): Promise<{
   averagePerDay: number | null
   campaigns: AdsTabCampaign[]
   trend: AdDay[]
+  /** All ads over the 28 days; null without spend. */
+  totalRoas: number | null
   /** `today` is the hourly read, `history` the daily one. */
   freshness: { today: Freshness; history: Freshness }
 }> {
@@ -210,9 +215,10 @@ export async function getAdsTab(now: Date): Promise<{
   const today = jakartaDate(now)
   const start = addDays(today, -AD_WINDOW_DAYS)
   const yesterday = addDays(today, -1)
-  const { bundleSkus } = await loadProducts(supabase)
-  const [listingRow, campaigns, campaignDays, shopDays, balanceResult, freshness] = await Promise.all([
+  const { bundleSkus, costs } = await loadProducts(supabase)
+  const [listingRow, orders, campaigns, campaignDays, shopDays, balanceResult, freshness] = await Promise.all([
     loadListingRows(supabase, bundleSkus),
+    loadOrders(supabase, start, yesterday, costs),
     loadCampaigns(supabase),
     loadCampaignAdDays(supabase, start, today),
     loadShopAdDays(supabase, start, yesterday),
@@ -227,17 +233,32 @@ export async function getAdsTab(now: Date): Promise<{
     shopDays.filter((day) => day.date >= addDays(today, -7)).map((day) => Number(day.spend))
   )
 
-  const spend = new Map<number, { today: number | null; window: number; sales: number }>()
+  const spend = new Map<number, { today: number | null; window: number; sales: number; clicks: number }>()
   for (const row of campaignDays) {
     const id = Number(row.campaign_id)
-    const sums = spend.get(id) ?? { today: null, window: 0, sales: 0 }
+    const sums = spend.get(id) ?? { today: null, window: 0, sales: 0, clicks: 0 }
     if (row.date === today) sums.today = Number(row.spend)
     else {
       sums.window += Number(row.spend)
       sums.sales += Number(row.broad_gmv)
+      sums.clicks += Number(row.clicks)
     }
     spend.set(id, sums)
   }
+
+  // Only sales, fees and product cost are used here, so ads are left out.
+  const { rows: products } = buildProfit({
+    orders,
+    bundleSkus,
+    listingRow,
+    campaignItems: new Map(),
+    campaignDays: [],
+    shopAdTotal: 0,
+    shopAdDayCount: AD_WINDOW_DAYS,
+    periodDays: AD_WINDOW_DAYS,
+  })
+  const trend = shopDays.map(toAdDay)
+  const totalSpend = trend.reduce((sum, day) => sum + day.spend, 0)
 
   return {
     balance,
@@ -247,8 +268,8 @@ export async function getAdsTab(now: Date): Promise<{
       .map((row): AdsTabCampaign => {
         const id = Number(row.campaign_id)
         const sums = spend.get(id)
-        const products = new Set(row.item_ids.map((item) => listingRow.get(Number(item)) ?? null))
-        const only = products.size === 1 ? [...products][0] : null
+        const sold = new Set(row.item_ids.map((item) => listingRow.get(Number(item)) ?? null))
+        const only = sold.size === 1 ? [...sold][0] : null
         return {
           id,
           name: row.name,
@@ -258,11 +279,16 @@ export async function getAdsTab(now: Date): Promise<{
           spendToday: sums?.today ?? null,
           spend28: sums?.window ?? 0,
           sales28: sums?.sales ?? 0,
+          roas: checkRoas(
+            { spend: sums?.window ?? 0, sales: sums?.sales ?? 0, clicks: sums?.clicks ?? 0 },
+            products.find((product) => product.key === only) ?? null
+          ),
         }
       })
       .filter((row) => row.status === "ongoing" || row.spend28 > 0 || (row.spendToday ?? 0) > 0)
       .sort((a, b) => Number(b.status === "ongoing") - Number(a.status === "ongoing") || b.spend28 - a.spend28),
-    trend: shopDays.map(toAdDay),
+    trend,
+    totalRoas: totalSpend > 0 ? trend.reduce((sum, day) => sum + day.broadGmv, 0) / totalSpend : null,
     freshness: { today: freshness.ads_hourly, history: freshness.ads },
   }
 }

@@ -1,4 +1,5 @@
 import { Stat } from "@/components/ui/page"
+import { formatRoas } from "@/lib/grow/format"
 import { balanceIsLow } from "@/lib/grow/pace"
 import type { AdsTabCampaign, getAdsTab } from "@/lib/grow/queries"
 import { formatCurrency } from "@/lib/utils"
@@ -40,13 +41,35 @@ function BudgetMeter({ campaign }: { campaign: AdsTabCampaign }) {
   )
 }
 
+function Roas({ check }: { check: AdsTabCampaign["roas"] }) {
+  const { roas, breakEven, verdict } = check
+  return (
+    <dl className="num">
+      <dt className="text-[12px] text-muted-foreground">ROAS</dt>
+      <dd className="text-[14.5px] font-semibold">{formatRoas(roas)}</dd>
+      {breakEven !== null && <dd className="text-[12px] text-muted-foreground">Break-even {formatRoas(breakEven)}</dd>}
+      {verdict === "below" && (
+        <dd className="mt-1">
+          <Tag variant="destructive">Below break-even</Tag>
+        </dd>
+      )}
+      {verdict === "loses_before_ads" && (
+        <dd className="mt-1">
+          <Tag variant="destructive">Loses money before ads</Tag>
+        </dd>
+      )}
+      {verdict === "too_few_clicks" && <dd className="text-[12px] text-muted-foreground">Too few clicks to judge</dd>}
+    </dl>
+  )
+}
+
 function Campaigns({ campaigns }: { campaigns: AdsTabCampaign[] }) {
   return (
     <ul className="divide-y divide-primary/[0.08]">
       {campaigns.map((campaign) => (
         <li
           key={campaign.id}
-          className="grid grid-cols-2 gap-x-5 gap-y-3 py-4 first:pt-0 last:pb-0 md:grid-cols-[1.5fr_1.2fr_0.8fr_0.8fr] md:items-center"
+          className="grid grid-cols-2 gap-x-5 gap-y-3 py-4 first:pt-0 last:pb-0 md:grid-cols-[1.5fr_1.1fr_0.8fr_0.8fr_0.75fr] md:items-center"
         >
           <div className="col-span-2 min-w-0 md:col-span-1">
             <h3 className="break-words font-body text-[14.5px] font-bold leading-snug">{campaign.name || "Unnamed campaign"}</h3>
@@ -75,13 +98,14 @@ function Campaigns({ campaigns }: { campaigns: AdsTabCampaign[] }) {
             <dt className="text-[12px] text-muted-foreground">Sales from ads</dt>
             <dd className="text-[14.5px] font-semibold">{formatCurrency(campaign.sales28)}</dd>
           </dl>
+          <Roas check={campaign.roas} />
         </li>
       ))}
     </ul>
   )
 }
 
-export function AdsTab({ balance, daysLeft, averagePerDay, campaigns, trend, freshness }: Awaited<ReturnType<typeof getAdsTab>>) {
+export function AdsTab({ balance, daysLeft, averagePerDay, campaigns, trend, totalRoas, freshness }: Awaited<ReturnType<typeof getAdsTab>>) {
   const low = balanceIsLow(daysLeft)
   return (
     <div className="space-y-4">
@@ -107,12 +131,16 @@ export function AdsTab({ balance, daysLeft, averagePerDay, campaigns, trend, fre
       </GrowSection>
       <GrowSection
         title="Campaigns"
-        note="Sales from ads is Shopee's own count: anything bought after an ad click, not only the advertised product."
+        note="ROAS is sales from ads for each rupiah spent, over 28 days. Above break-even, ads pay for themselves after Shopee fees and product cost. Shopee counts anything bought after an ad click, so ROAS can look better than it is."
         aside={<DataNote freshness={freshness.today} />}
       >
         {campaigns.length === 0 ? <Empty>Campaigns appear here after the first read.</Empty> : <Campaigns campaigns={campaigns} />}
       </GrowSection>
-      <GrowSection title="Last 28 days" aside={<DataNote freshness={freshness.history} />}>
+      <GrowSection
+        title="Last 28 days"
+        note={totalRoas === null ? undefined : `ROAS for all ads: ${formatRoas(totalRoas)}`}
+        aside={<DataNote freshness={freshness.history} />}
+      >
         {trend.length === 0 ? <Empty>The daily trend appears here after the first read.</Empty> : <AdsTrend days={trend} />}
       </GrowSection>
     </div>

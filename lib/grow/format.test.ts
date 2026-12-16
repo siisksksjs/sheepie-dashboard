@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { formatDay, formatMoment, formatPercent, formatShortRupiah } from "./format"
+import { formatDay, formatMoment, formatPercent, formatRoas, formatShortRupiah } from "./format"
 
 describe("Grow formats", () => {
   it("shows moments in Jakarta time", () => {
@@ -15,6 +15,12 @@ describe("Grow formats", () => {
     expect(formatPercent(0.1385)).toBe("13.9%")
     expect(formatPercent(0.2)).toBe("20%")
     expect(formatPercent(null)).toBe("–")
+  })
+
+  it("shows ROAS with one decimal", () => {
+    expect(formatRoas(5.5003)).toBe("5.5")
+    expect(formatRoas(9)).toBe("9.0")
+    expect(formatRoas(null)).toBe("–")
   })
 
   it("shortens rupiah and keeps the minus sign", () => {
