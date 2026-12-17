@@ -1,30 +1,17 @@
 import Link from "next/link"
 
 import { Button } from "@/components/ui/button"
-import { extraProfit, type OfferStatus } from "@/lib/grow/extras"
+import { extraProfit, wasSeen } from "@/lib/grow/extras"
 import type { Extras, ExtrasOffer } from "@/lib/grow/extras-query"
-import { formatMoment } from "@/lib/grow/format"
 import type { Freshness } from "@/lib/grow/queries"
 import { formatCurrency } from "@/lib/utils"
 import { DataNote, Empty, GrowSection, Warning } from "./data-note"
-import { StopExtras } from "./stop-extras"
+import { canStop, History, StatusTag, whenText } from "./offer-parts"
+import { StopOffer } from "./stop-offer"
 import { Tag } from "./tag"
 
 const NEW_EXTRA = "/grow/extras/new"
 const NEW_GIFT = "/grow/gifts/new"
-const STATUS: Record<OfferStatus, { label: string; variant: "success" | "warning" | "secondary" | "destructive" }> = {
-  sending: { label: "Sending", variant: "secondary" },
-  scheduled: { label: "Scheduled", variant: "warning" },
-  running: { label: "Running", variant: "success" },
-  ended: { label: "Ended", variant: "secondary" },
-  stopped: { label: "Stopped", variant: "secondary" },
-  failed: { label: "Not sent", variant: "destructive" },
-  unclear: { label: "Check in Shopee", variant: "destructive" },
-}
-
-/** Offers that buyers have been able to see. */
-const wasSeen = ({ status, startAt, stoppedAt }: ExtrasOffer) =>
-  status === "running" || status === "ended" || (status === "stopped" && stoppedAt !== null && Date.parse(stoppedAt) > Date.parse(startAt))
 
 function Result({ offer }: { offer: ExtrasOffer }) {
   const { result } = offer
@@ -51,28 +38,24 @@ function Result({ offer }: { offer: ExtrasOffer }) {
 }
 
 function Offer({ offer }: { offer: ExtrasOffer }) {
-  const { id, name, mainItems, extras, minSpend, startAt, endAt, stoppedAt, status, message, log } = offer
-  const canStop = status === "running" || status === "scheduled" || status === "unclear"
+  const { id, name, mainItems, extras, minSpend, status, message, log } = offer
   return (
     <li className="space-y-3 py-5 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <h3 className="break-words font-body text-[15px] font-bold leading-snug">
-            {name} <Tag variant={STATUS[status].variant}>{STATUS[status].label}</Tag>{" "}
+            {name} <StatusTag status={status} />{" "}
             {minSpend !== null && <Tag variant="secondary">Gift deal</Tag>}
           </h3>
           <p className="text-[13.5px] text-muted-foreground">
-            {status === "stopped" && !wasSeen(offer)
-              ? "Stopped before it started"
-              : `${formatMoment(startAt)} to ${formatMoment(stoppedAt ?? endAt)}`}
-            , with {mainItems.map((item) => item.label).join(" or ")}
+            {whenText(offer)}, with {mainItems.map((item) => item.label).join(" or ")}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm">
             <Link href={`${minSpend === null ? NEW_EXTRA : NEW_GIFT}?from=${id}`}>Make a copy</Link>
           </Button>
-          {canStop && <StopExtras id={id} name={name} />}
+          {canStop(status) && <StopOffer id={id} name={name} />}
         </div>
       </div>
       <ul className="space-y-1">
@@ -97,20 +80,7 @@ function Offer({ offer }: { offer: ExtrasOffer }) {
       )}
       {status === "failed" && message && <Warning>{message}</Warning>}
       <Result offer={offer} />
-      {log.length > 0 && (
-        <details className="text-[13px] text-muted-foreground">
-          <summary className="w-fit cursor-pointer rounded font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            History
-          </summary>
-          <ul className="mt-2 space-y-1">
-            {log.map((entry) => (
-              <li key={entry.id} className="break-words">
-                {formatMoment(entry.at)}: {entry.what} ({entry.who})
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <History log={log} />
     </li>
   )
 }

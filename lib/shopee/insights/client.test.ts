@@ -23,8 +23,8 @@ function setup(respond: (name: string, params: Params) => unknown) {
 const range = (n: number, from = 1) => Array.from({ length: n }, (_, i) => i + from)
 
 describe("read-only guard", () => {
-  it("allows exactly 15 reading endpoints", () => {
-    expect(ALLOWED_PATHS.size).toBe(15)
+  it("allows exactly 16 reading endpoints", () => {
+    expect(ALLOWED_PATHS.size).toBe(16)
     for (const path of ALLOWED_PATHS) expect(path.split("/").pop()).toMatch(/^get_/)
   })
 
@@ -52,8 +52,10 @@ describe("read-only guard", () => {
       "product/get_item_extra_info": { response: { item_list: [] } },
       "product/get_comment": { response: { item_comment_list: [], more: false } },
       "order/get_order_detail": { response: { order_list: [] } },
+      "voucher/get_voucher": { response: { current_usage: 3 } },
     }
     const { calls, client } = setup((name) => responses[name])
+    expect(await client.getVoucherUse(5)).toBe(3)
     await client.getBalance()
     await client.getAutoTopUp()
     await client.listCampaigns()

@@ -30,6 +30,7 @@ import { PRODUCT_ROWS, rowForSku, rowLabel, type ProductRowKey } from "./product
 import { buildProfit, type ProfitReport } from "./profit"
 import { reviewTopics, type ReviewTopic } from "./reviews"
 import { checkRoas, type RoasCheck } from "./roas"
+import { loadVouchers, type Vouchers } from "./vouchers-query"
 
 const RECAPS = 6
 /** Enough ordinary days before the oldest shown event: 28, plus the sale days skipped among them. */
@@ -295,13 +296,29 @@ export async function getAdsTab(now: Date): Promise<{
   }
 }
 
+/** Everything on the Offers tab, also for the forms that start there. */
+export async function getOfferPlans(now: Date): Promise<{ offers: Offers; extras: Extras; vouchers: Vouchers }> {
+  const supabase = await createClient()
+  const offers = await loadOffers(supabase, now)
+  const extras = await loadExtras(supabase, now, offers)
+  return { offers, extras, vouchers: await loadVouchers(supabase, now, offers, extras) }
+}
+
 export async function getOffersTab(
   now: Date
-): Promise<Offers & { extras: Extras; freshness: Freshness; extrasFreshness: Freshness }> {
-  const supabase = await createClient()
-  const [offers, freshness] = await Promise.all([loadOffers(supabase, now), getFreshness(["offers", "extras"], now)])
-  const extras = await loadExtras(supabase, now, offers)
-  return { ...offers, extras, freshness: freshness.offers, extrasFreshness: freshness.extras }
+): Promise<Offers & { extras: Extras; vouchers: Vouchers; freshness: Freshness; extrasFreshness: Freshness; vouchersFreshness: Freshness }> {
+  const [{ offers, extras, vouchers }, freshness] = await Promise.all([
+    getOfferPlans(now),
+    getFreshness(["offers", "extras", "vouchers"], now),
+  ])
+  return {
+    ...offers,
+    extras,
+    vouchers,
+    freshness: freshness.offers,
+    extrasFreshness: freshness.extras,
+    vouchersFreshness: freshness.vouchers,
+  }
 }
 
 export async function getExtras(now: Date): Promise<Extras> {

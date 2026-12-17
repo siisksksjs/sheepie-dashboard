@@ -10,7 +10,7 @@ const HOUR = 3_600_000
 
 /** A good morning: every daily part, and the hourly read at 07:20. */
 const okRuns = (date: string) =>
-  ["ads", "listings", "reviews", "buyers", "offers", "extras", "ads_hourly"].map((part, i) => ({
+  ["ads", "listings", "reviews", "buyers", "offers", "extras", "vouchers", "ads_hourly"].map((part, i) => ({
     id: i + 1, part, run_date: date, status: "ok", message: null, started_at: `${date}T00:20:00Z`,
   }))
 
@@ -30,6 +30,7 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     bundle_compositions: [],
     grow_settings: [],
     shopee_insight_runs: okRuns(TODAY),
+    shopee_vouchers: [],
     grow_alerts: [],
     ...overrides,
   }
@@ -303,5 +304,12 @@ describe("sendUnclearOffers", () => {
     expect(await sendUnclearOffers(deps)).toEqual({ sent: [] })
     later(25)
     expect((await sendUnclearOffers(deps)).sent).toContain("extras_unclear:a")
+  })
+
+  it("emails about vouchers too", async () => {
+    const { deps, emails } = setup({ shopee_extras_offers: [], shopee_vouchers: [offer("v"), offer("fine", { state: "live" })] })
+    expect(await sendUnclearOffers(deps)).toEqual({ sent: ["voucher_unclear:v"] })
+    expect(emails[0].subject).toBe("Sheepie: check the voucher Offer <v> in Shopee")
+    expect(emails[0].html).toContain("with the wrong discount")
   })
 })

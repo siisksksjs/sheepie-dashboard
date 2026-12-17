@@ -1,5 +1,5 @@
 import { formatMoment } from "@/lib/grow/format"
-import { ShopeeApiError } from "../client"
+import { explain, firstThatWorks, isRefusal, logProblem, OfferProblem } from "../problems"
 import type { DealRead, ExtrasClient, OpenDeal } from "./client"
 
 export type OfferToSend = {
@@ -17,32 +17,6 @@ export type OfferToSend = {
  * has to look or press Stop. `dealId` is null when there is no known deal.
  */
 export type SendResult = { state: "live" | "failed" | "unclear"; dealId: number | null; message: string | null }
-
-/** A problem found here, in words meant for the screen. */
-class OfferProblem extends Error {}
-
-/** Shopee's side broke, so what it did is anyone's guess. */
-const FAULTS = /^(http_|error_(server|network|inner|unknown|data))/
-
-/** Shopee looked at the request and said no, so it did nothing. */
-function isRefusal(error: unknown): error is ShopeeApiError {
-  return error instanceof ShopeeApiError && !FAULTS.test(error.code)
-}
-
-/** What went wrong, without addresses or tokens. */
-export function explain(error: unknown): string {
-  if (error instanceof OfferProblem) return error.message
-  if (!isRefusal(error)) return "The connection to Shopee failed before the offer was complete."
-  const at = error.message.indexOf(" - ")
-  const said = at < 0 ? "" : error.message.slice(at + 3).replace(/https?:\/\/\S+/g, "[address]").trim()
-  return `Shopee said: ${said || error.code}`
-}
-
-/** For the server's log. Only codes of our own or Shopee's, because other messages may hold an address. */
-function logProblem(step: string, error: unknown): void {
-  if (error instanceof OfferProblem) return
-  console.error(`Checkout offer, ${step}: ${error instanceof ShopeeApiError ? `${error.code} (${explain(error)})` : error instanceof Error ? error.name : "unknown"}`)
-}
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join()
 
@@ -73,17 +47,9 @@ async function refuseOverlap(offer: OfferToSend, open: OpenDeal[], client: Extra
  * Takes a deal off Shopee: deleted before it starts, ended after. Trying both
  * covers a deal that starts right now. Resolves only when Shopee did one of them.
  */
-async function removeDeal(dealId: number, started: boolean, client: ExtrasClient): Promise<void> {
-  const ways = started ? [client.endDeal, client.deleteDeal] : [client.deleteDeal, client.endDeal]
-  let problem: unknown
-  for (const way of ways) {
-    try {
-      return await way(dealId)
-    } catch (error) {
-      problem ??= error
-    }
-  }
-  throw problem
+function removeDeal(dealId: number, started: boolean, client: ExtrasClient): Promise<void> {
+  const ways = [() => client.deleteDeal(dealId), () => client.endDeal(dealId)]
+  return firstThatWorks(started ? ways.reverse() : ways)
 }
 
 const isSame = (deal: OpenDeal, offer: { name: string; start: Date }) =>
@@ -109,7 +75,7 @@ export async function publishOffer(
     before = await client.listOpenDeals()
     await refuseOverlap(offer, before, client)
   } catch (error) {
-    logProblem("checking open deals", error)
+    logProblem("Checkout offer, checking open deals", error)
     return { state: "failed", dealId: null, message: explain(error) }
   }
 
@@ -123,7 +89,7 @@ export async function publishOffer(
     if (changed) throw new OfferProblem(`Shopee did not save ${changed} as approved, so the offer was taken off again.`)
     return { state: "live", dealId, message: null }
   } catch (error) {
-    logProblem(dealId === null ? "making the deal" : "filling the deal", error)
+    logProblem(dealId === null ? "Checkout offer, making the deal" : "Checkout offer, filling the deal", error)
     const message = explain(error)
     if (dealId === null && isRefusal(error)) return { state: "failed", dealId: null, message }
     try {

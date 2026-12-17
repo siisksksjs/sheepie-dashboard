@@ -1,0 +1,192 @@
+import { formatCurrency } from "@/lib/utils"
+import { MAX_SPEND, unknownProfit, worstOrder, type BasketResult, type WorstOrder } from "./baskets"
+import { isDraftId, isId, isTime, type ExtrasCatalog } from "./extras"
+
+const HOUR = 3_600_000
+const DAY = 24 * HOUR
+/** Shopee refuses a start that has passed, so this leaves time to read the review and send it. */
+const SOONEST_START_MS = 10 * 60_000
+/** Shopee's limit is 3 months; the shortest three have 89 days. */
+const MAX_DAYS = 89
+const NAME_MAX = 40
+const MAX_PERCENT = 90
+const MAX_USES = 10_000
+const SPEND_STEP = 50_000
+const SUGGESTED_SHARE = 0.05
+const AMOUNT_STEP = 5_000
+
+export const SHOWN = ["everyone", "live", "code"] as const
+/** Who can find the voucher: everyone, only buyers in a live, or only those who have the code. */
+export type Shown = (typeof SHOWN)[number]
+
+export type VoucherDraft = {
+  id: string
+  name: string
+  code: string
+  wholeShop: boolean
+  /** Empty for the whole shop. */
+  itemIds: number[]
+  shown: Shown
+  /** Null for a fixed amount. */
+  percent: number | null
+  /** Rupiah off, or the most that a percentage may take off. */
+  amount: number
+  minSpend: number
+  /** How many times it can be used in all. */
+  quantity: number
+  /** Null means right after the approval. In the form, "" is a date not picked yet. */
+  startAt: string | null
+  endAt: string
+}
+type Discount = Pick<VoucherDraft, "percent" | "amount">
+type Terms = Discount & Pick<VoucherDraft, "wholeShop" | "itemIds" | "minSpend">
+/** A gift deal that can meet a voucher in one order. */
+export type OpenGift = { name: string; itemIds: number[]; minSpend: number; giftCost: number; startAt: string; endAt: string }
+export type OpenVoucher = Terms & { name: string; startAt: string; endAt: string }
+
+/** What the form sent, or null when it is not a voucher at all. */
+export function parseVoucher(input: unknown): VoucherDraft | null {
+  const raw = (input ?? {}) as Partial<Record<keyof VoucherDraft, unknown>>
+  if (!isDraftId(raw.id) || typeof raw.name !== "string" || typeof raw.code !== "string") return null
+  if (typeof raw.wholeShop !== "boolean" || !Array.isArray(raw.itemIds) || !raw.itemIds.every(isId)) return null
+  if (!SHOWN.includes(raw.shown as Shown)) return null
+  if (raw.percent !== null && typeof raw.percent !== "number") return null
+  if (typeof raw.amount !== "number" || typeof raw.minSpend !== "number" || typeof raw.quantity !== "number") return null
+  if ((raw.startAt !== null && !isTime(raw.startAt)) || !isTime(raw.endAt)) return null
+  return {
+    id: raw.id,
+    name: raw.name.trim(),
+    code: raw.code.trim().toUpperCase(),
+    wholeShop: raw.wholeShop,
+    itemIds: raw.wholeShop ? [] : raw.itemIds,
+    shown: raw.shown as Shown,
+    percent: raw.percent,
+    amount: raw.amount,
+    minSpend: raw.minSpend,
+    quantity: raw.quantity,
+    startAt: raw.startAt as string | null,
+    endAt: raw.endAt,
+  }
+}
+
+export function voucherStart(startAt: string | null, now: Date): Date {
+  return startAt === null ? new Date(now.getTime() + SOONEST_START_MS) : new Date(startAt)
+}
+
+export function discountAt({ percent, amount }: Discount, spend: number): number {
+  return percent === null ? amount : Math.min((spend * percent) / 100, amount)
+}
+
+/** "Rp 15.000 off" or "5% off, at most Rp 20.000". */
+export function discountText({ percent, amount }: Discount): string {
+  return percent === null ? `${formatCurrency(amount)} off` : `${percent}% off, at most ${formatCurrency(amount)}`
+}
+
+const goodsOf = ({ wholeShop, itemIds }: Pick<Terms, "wholeShop" | "itemIds">, catalog: ExtrasCatalog) =>
+  wholeShop ? catalog.options : catalog.options.filter((option) => itemIds.includes(option.itemId))
+
+/** The order with the voucher that earns the least. Null when a cost is unknown or something is not filled in. */
+export function voucherOrder(terms: Terms, catalog: ExtrasCatalog, gift = 0, minSpend = terms.minSpend): WorstOrder | null {
+  return worstOrder(
+    {
+      goods: goodsOf(terms, catalog),
+      minSpend,
+      gift,
+      discount: (spend) => discountAt(terms, spend),
+      growsUntil: terms.percent ? (terms.amount * 100) / terms.percent : 0,
+    },
+    catalog
+  )
+}
+
+/** The loss on an order that uses the voucher and gets the gift too, or null when there is none. */
+export function stackedLoss(
+  voucher: Terms & { start: Date; end: Date },
+  gift: OpenGift,
+  catalog: ExtrasCatalog
+): BasketResult | null {
+  if (Date.parse(gift.startAt) >= voucher.end.getTime() || Date.parse(gift.endAt) <= voucher.start.getTime()) return null
+  const covers = (itemId: number) => voucher.wholeShop || voucher.itemIds.includes(itemId)
+  // Without shared products, each pays for itself.
+  if (!gift.itemIds.some(covers)) return null
+  const minSpend = gift.itemIds.every(covers) ? Math.max(voucher.minSpend, gift.minSpend) : voucher.minSpend
+  const order = voucherOrder(voucher, catalog, gift.giftCost, minSpend)
+  return order && order.left < 0 ? { basket: order.basket, left: order.left } : null
+}
+
+function checkTerms(draft: VoucherDraft, catalog: ExtrasCatalog): string[] {
+  const { percent, amount, minSpend } = draft
+  const isAmount = Number.isSafeInteger(amount) && amount > 0
+  if (percent === null && !isAmount) return ["Enter the discount, in whole rupiah."]
+  if (percent !== null && !(Number.isInteger(percent) && percent >= 1 && percent <= MAX_PERCENT)) {
+    return [`The percentage must be 1 to ${MAX_PERCENT}, without decimals.`]
+  }
+  if (!isAmount) return ["Enter the maximum discount, in whole rupiah."]
+  if (!Number.isSafeInteger(minSpend) || minSpend < 1) return ["Enter the lowest spend, in whole rupiah."]
+  if (minSpend > MAX_SPEND) return [`The lowest spend cannot be more than ${formatCurrency(MAX_SPEND)}.`]
+  if (percent === null && minSpend <= amount) return ["The lowest spend must be above the discount."]
+  if (percent !== null && amount < (minSpend * percent) / 100) {
+    return [`The maximum discount must be at least ${formatCurrency(Math.ceil((minSpend * percent) / 100))}, which is ${percent}% of the lowest spend.`]
+  }
+  if (!draft.wholeShop && draft.itemIds.length === 0) return []
+  const unknown = unknownProfit(draft.wholeShop ? null : draft.itemIds, catalog)
+  if (unknown) return [unknown]
+  const order = voucherOrder(draft, catalog)
+  if (!order || order.left >= 0) return []
+  return [
+    `An order of ${order.basket} loses money with this voucher: about ${formatCurrency(-order.left)}. ` +
+      "Raise the lowest spend or lower the discount.",
+  ]
+}
+
+/** Everything that stops a voucher from being sent. The form and the server both use it. */
+export function checkVoucher(draft: VoucherDraft, catalog: ExtrasCatalog, now: Date): string[] {
+  const errors: string[] = []
+  if (!draft.name.trim()) errors.push("Give the voucher a name.")
+  else if (draft.name.length > NAME_MAX) errors.push(`A name can have ${NAME_MAX} letters. This one has ${draft.name.length}.`)
+  if (!/^[A-Z0-9]{1,5}$/i.test(draft.code)) errors.push("The code needs 1 to 5 letters or digits.")
+
+  const isOnSale = (itemId: number) => catalog.listings.some((row) => row.itemId === itemId)
+  if (!draft.wholeShop && draft.itemIds.length === 0) errors.push("Pick the products, or the whole shop.")
+  else if (!draft.itemIds.every(isOnSale)) errors.push("One of the products is not on sale in Shopee.")
+  else errors.push(...checkTerms(draft, catalog))
+
+  if (!(Number.isInteger(draft.quantity) && draft.quantity >= 1 && draft.quantity <= MAX_USES)) {
+    errors.push(`The number of uses must be 1 to ${MAX_USES.toLocaleString("id-ID")}.`)
+  }
+
+  if (draft.startAt === "" || draft.endAt === "") return [...errors, "Pick the dates."]
+  const start = voucherStart(draft.startAt, now).getTime()
+  const end = Date.parse(draft.endAt)
+  if (start <= now.getTime()) errors.push("The start has already passed.")
+  else if (end < start + HOUR) errors.push("The end must be at least 1 hour after the start.")
+  else if (end > start + MAX_DAYS * DAY) errors.push("Shopee allows at most 3 months.")
+  return errors
+}
+
+/** What an order paid for each product, before any voucher. */
+export type RecentOrder = { sku: string; amount: number }[]
+/** Orders with the voucher's products, and those among them that spent enough. */
+export type Reach = { orders: number; reached: number }
+
+/** `skus` null is the whole shop. */
+export function countReach(orders: RecentOrder[], skus: ReadonlySet<string> | null, minSpend: number): Reach {
+  const spent = orders
+    .map((lines) => lines.reduce((sum, line) => sum + (skus === null || skus.has(line.sku) ? line.amount : 0), 0))
+    .filter((amount) => amount > 0)
+  return { orders: spent.length, reached: spent.filter((amount) => amount >= minSpend).length }
+}
+
+/** A first voucher: buyers of one of the two cheapest products get something off when they add the other. */
+export function suggestVoucher(catalog: ExtrasCatalog): Terms | null {
+  const [cheap, dearer] = catalog.listings
+    .filter((listing) => listing.price !== null && !listing.hasUnlinked)
+    .sort((a, b) => a.price! - b.price!)
+  if (!cheap || !dearer) return null
+  const minSpend = Math.floor((cheap.price! + dearer.price!) / SPEND_STEP) * SPEND_STEP
+  const amount = Math.round((minSpend * SUGGESTED_SHARE) / AMOUNT_STEP) * AMOUNT_STEP
+  if (minSpend <= dearer.price! || amount === 0) return null
+  const terms: Terms = { wholeShop: false, itemIds: [cheap.itemId, dearer.itemId], percent: null, amount, minSpend }
+  const order = voucherOrder(terms, catalog)
+  return order && order.left >= 0 ? terms : null
+}

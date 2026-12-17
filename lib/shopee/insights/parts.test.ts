@@ -305,3 +305,19 @@ describe("extras", () => {
     expect(old.data.ordersAskedSince).toBeNull()
   })
 })
+
+describe("vouchers", () => {
+  it("saves how often each voucher was used, and goes on after one that fails", async () => {
+    const store = fakeStore({ vouchers: [{ id: "v1", voucherId: 5 }, { id: "v2", voucherId: 6 }, { id: "v3", voucherId: 7 }] })
+    const client = fakeClient({
+      getVoucherUse: async (voucherId: number) => {
+        if (voucherId === 6) throw new Error("not found")
+        return voucherId
+      },
+    })
+    const { error, data } = await run(part("vouchers"), { client, store })
+    expect(data.voucherUse).toEqual([["v1", 5], ["v3", 7]])
+    expect(error?.message).toBe("1 of 3 vouchers failed: not found")
+    expect(data.vouchersAskedSince).toEqual(new Date("2026-12-07T22:30:00Z"))
+  })
+})

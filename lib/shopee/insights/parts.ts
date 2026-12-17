@@ -11,6 +11,8 @@ const HISTORY_MONTHS = 6
 const ENDED_DISCOUNT_DAYS = 14
 /** Long enough to see an order that was paid or changed late. */
 const EXTRAS_DAYS = 30
+/** An order can still be cancelled some days after a voucher ended. */
+const VOUCHER_DAYS = 7
 const BUYER_ORDERS_PER_RUN = 500
 /** This many orders without a single buyer means Shopee stopped sending them. */
 const SUSPICIOUS_BLANKS = 3
@@ -163,13 +165,28 @@ const extras: Part = async ({ client, store, now }) => {
   if (sales.size > 0) await store.saveExtrasSales([...sales.values()])
 }
 
-export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers" | "offers" | "extras"; run: Part }[] = [
+/** How often each voucher was used. */
+const vouchers: Part = async ({ client, store, now }) => {
+  const open = await store.vouchersSince(new Date(now().getTime() - VOUCHER_DAYS * 86_400_000))
+  const errors: string[] = []
+  for (const { id, voucherId } of open) {
+    try {
+      await store.saveVoucherUse(id, await client.getVoucherUse(voucherId))
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "Unknown error")
+    }
+  }
+  if (errors.length > 0) throw new Error(`${errors.length} of ${open.length} vouchers failed: ${errors[0]}`)
+}
+
+export const dailyParts: { name: "ads" | "listings" | "reviews" | "buyers" | "offers" | "extras" | "vouchers"; run: Part }[] = [
   { name: "ads", run: ads },
   { name: "listings", run: listings },
   { name: "reviews", run: reviews },
   { name: "buyers", run: buyers },
   { name: "offers", run: offers },
   { name: "extras", run: extras },
+  { name: "vouchers", run: vouchers },
 ]
 
 /** Today's spend, with fresh budgets, for the pace alerts. */

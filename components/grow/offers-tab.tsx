@@ -6,6 +6,7 @@ import { CostSettings } from "./cost-settings"
 import { ExtrasSection } from "./extras-section"
 import { DataNote, Empty, GrowSection, Warning } from "./data-note"
 import { Tag } from "./tag"
+import { VouchersSection } from "./vouchers-section"
 
 function Amount({ label, amount }: { label: string; amount: number | null }) {
   return (
@@ -40,7 +41,7 @@ function SafePrice({ offer }: { offer: OfferPrice }) {
 }
 
 export function OffersTab({
-  prices, warnings, unlinked, readAt, freshness, extrasFreshness, extras, settings,
+  prices, warnings, unlinked, readAt, freshness, extrasFreshness, vouchersFreshness, extras, vouchers, settings,
 }: Awaited<ReturnType<typeof getOffersTab>>) {
   const { feeRate, packagingCost } = settings
   return (
@@ -63,6 +64,7 @@ export function OffersTab({
         )}
       </GrowSection>
       {readAt !== null && <ExtrasSection {...extras} freshness={extrasFreshness} />}
+      {readAt !== null && <VouchersSection {...vouchers} catalog={extras.catalog} freshness={vouchersFreshness} />}
       {readAt !== null && (
         <GrowSection
           title="Lowest safe prices"

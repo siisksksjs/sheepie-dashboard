@@ -3,8 +3,9 @@ import type { SentExtra } from "@/lib/grow/extras-query"
 import { formatMoment } from "@/lib/grow/format"
 import { parseSettings, type GrowSettings } from "@/lib/grow/settings"
 import { formatCurrency } from "@/lib/utils"
+import { explain } from "../problems"
 import type { ExtrasClient } from "./client"
-import { explain, publishOffer, stopOffer } from "./publish"
+import { publishOffer, stopOffer } from "./publish"
 
 export type StoredOffer = {
   id: string
@@ -44,7 +45,7 @@ export type ServiceDeps = {
 }
 export type ServiceResult = { success: true; message: string } | { success: false; error: string }
 
-const NO_CONNECTION = "The connection to Shopee is being renewed. Try again in 15 minutes."
+export const NO_CONNECTION = "The connection to Shopee is being renewed. Try again in 15 minutes."
 const failed = (error: string): ServiceResult => ({ success: false, error })
 
 /** Checks an offer again, saves it and puts it on Shopee. Each ID is sent once. */

@@ -1,4 +1,5 @@
 import { formatCurrency } from "@/lib/utils"
+import { MAX_SPEND, unknownProfit, worstOrder, type WorstOrder } from "./baskets"
 import { formatMoment } from "./format"
 
 const HOUR = 3_600_000
@@ -16,10 +17,6 @@ const PRICE_STEP = 1_000
 /** With fewer than this left, an offer sells out before it teaches anything. */
 const MIN_SUGGESTED_STOCK = 20
 const SPEND_STEP = 100_000
-/** Far above any order so far, so more is a typing mistake. */
-const MAX_SPEND = 20_000_000
-/** Prices are compared in steps of at least this much rupiah, to keep the sums short. */
-const MIN_MONEY_STEP = 100
 
 export type ExtraOption = {
   itemId: number
@@ -72,13 +69,16 @@ export type OpenOffer = { name: string; itemIds: number[]; startAt: string; endA
 export type OfferState = "sending" | "live" | "stopped" | "failed" | "unclear"
 export type OfferStatus = "sending" | "scheduled" | "running" | "ended" | "stopped" | "failed" | "unclear"
 
-const isId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
-const isTime = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value))
+export const isId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+/** A lower-case UUID, made by the form. */
+export const isDraftId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
+export const isTime = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value))
 
 /** What the form sent, or null when it is not an offer at all. */
 export function parseDraft(input: unknown): Draft | null {
   const raw = (input ?? {}) as Partial<Record<keyof Draft, unknown>>
-  if (typeof raw.id !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(raw.id)) return null
+  if (!isDraftId(raw.id)) return null
   if (typeof raw.name !== "string" || !Number.isInteger(raw.perOrder)) return null
   if (!Array.isArray(raw.mainItemIds) || !raw.mainItemIds.every(isId)) return null
   if (!Array.isArray(raw.extras)) return null
@@ -117,76 +117,29 @@ function checkExtra(extra: Draft["extras"][number], isGift: boolean, catalog: Ex
   return null
 }
 
-/** An order with the gift, and what is left of it after the fee, all costs and the gift. */
-type GiftOrder = { basket: string; left: number }
-export type SmallestOrder = GiftOrder & {
-  /** The worst order that an ad brought; null when no ad cost is known. */
-  withAd: GiftOrder | null
-}
-
-function commonStep(prices: number[]): number {
-  const divide = (a: number, b: number): number => (b === 0 ? a : divide(b, a % b))
-  return Math.max(MIN_MONEY_STEP, prices.reduce(divide))
-}
-
-/** The order that gets the gift and earns the least, also as a mix of products. Null when a cost is unknown. */
+/** The order that gets the gift and earns the least. Null when a cost is unknown. */
 export function smallestOrder(
   { mainItemIds, extras, minSpend }: Pick<Draft, "mainItemIds" | "extras" | "minSpend">,
-  { options, feeRate, packagingCost }: ExtrasCatalog
-): SmallestOrder | null {
-  const giftCosts = extras.map((extra) => options.find((row) => row.itemId === extra.itemId && row.modelId === extra.modelId)?.cost ?? null)
-  const mains = options.filter((option) => mainItemIds.includes(option.itemId))
-  if (!minSpend || !(minSpend > 0 && minSpend <= MAX_SPEND) || mains.length === 0 || giftCosts.length === 0) return null
-  if (giftCosts.includes(null) || mains.some((option) => option.cost === null || option.price <= 0)) return null
-
-  const keep = 1 - feeRate
-  const step = commonStep(mains.map((option) => option.price))
-  const goods = mains.map(({ label, price, cost, withAds }) => ({
-    label,
-    steps: Math.ceil(price / step),
-    earns: price * keep - cost!,
-    adCost: withAds === null ? null : Math.max(0, withAds * keep - cost! - packagingCost),
-  }))
-  // least[n] is the least that products worth n steps or more can earn, and last[n] the product that gets there.
-  const goal = Math.ceil(minSpend / step)
-  const least = new Float64Array(goal + 1)
-  const last = new Int32Array(goal + 1)
-  const before = (n: number, good: number) => Math.max(0, n - goods[good].steps)
-  for (let n = 1; n <= goal; n++) {
-    least[n] = Infinity
-    for (let i = 0; i < goods.length; i++) {
-      const earns = goods[i].earns + least[before(n, i)]
-      if (earns < least[n]) {
-        least[n] = earns
-        last[n] = i
-      }
-    }
-  }
-
-  const extraCost = Math.max(...giftCosts.map(Number)) + packagingCost
-  const order = (first: number, earns: number): GiftOrder => {
-    const units = new Map([[first, 1]])
-    for (let n = before(goal, first); n > 0; n = before(n, last[n])) units.set(last[n], (units.get(last[n]) ?? 0) + 1)
-    const basket = [...units]
-      .sort(([a], [b]) => goods[b].steps - goods[a].steps)
-      .map(([good, count]) => `${count} x ${goods[good].label}`)
-      .join(" and ")
-    return { basket, left: Math.round(earns - extraCost) }
-  }
-  const advertised = goods
-    .flatMap(({ earns, adCost }, i) => (adCost === null ? [] : [{ i, earns: earns - adCost + least[before(goal, i)] }]))
-    .sort((a, b) => a.earns - b.earns)[0]
-  return { ...order(last[goal], least[goal]), withAd: advertised ? order(advertised.i, advertised.earns) : null }
+  catalog: ExtrasCatalog
+): WorstOrder | null {
+  const giftCosts = extras.map((extra) => findOption(extra, catalog)?.cost ?? null)
+  if (giftCosts.length === 0 || giftCosts.includes(null)) return null
+  return worstOrder(
+    {
+      goods: catalog.options.filter((option) => mainItemIds.includes(option.itemId)),
+      minSpend: minSpend ?? 0,
+      gift: Math.max(...giftCosts.map(Number)),
+    },
+    catalog
+  )
 }
 
 function checkGift(draft: Pick<Draft, "mainItemIds" | "extras" | "minSpend">, catalog: ExtrasCatalog): string[] {
   const minSpend = draft.minSpend!
   if (!Number.isSafeInteger(minSpend) || minSpend < 1) return ["Enter the lowest spend, in whole rupiah."]
   if (minSpend > MAX_SPEND) return [`The lowest spend cannot be more than ${formatCurrency(MAX_SPEND)}.`]
-  const unlinked = catalog.listings.find((row) => row.hasUnlinked && draft.mainItemIds.includes(row.itemId))
-  if (unlinked) return [`${unlinked.label} has options that are not linked to a product, so the profit is unknown. Link them in Settings first.`]
-  const unknown = catalog.options.find((row) => row.cost === null && draft.mainItemIds.includes(row.itemId))
-  if (unknown) return [`${unknown.label} has no product cost, so the profit of this deal is unknown. Add it in Products first.`]
+  const unknown = unknownProfit(draft.mainItemIds, catalog)
+  if (unknown) return [unknown]
   const order = smallestOrder(draft, catalog)
   if (!order || order.left >= 0) return []
   return [
@@ -261,6 +214,14 @@ export function offerStatus(
   if (Date.parse(offer.endAt) <= at) return "ended"
   return Date.parse(offer.startAt) > at ? "scheduled" : "running"
 }
+
+const OPEN: OfferStatus[] = ["sending", "scheduled", "running", "unclear"]
+/** On Shopee, or possibly so. */
+export const isOpen = (status: OfferStatus) => OPEN.includes(status)
+
+/** Whether buyers have been able to see it. */
+export const wasSeen = ({ status, startAt, stoppedAt }: { status: OfferStatus; startAt: string; stoppedAt: string | null }) =>
+  status === "running" || status === "ended" || (status === "stopped" && stoppedAt !== null && Date.parse(stoppedAt) > Date.parse(startAt))
 
 const dearestListing = (catalog: ExtrasCatalog) =>
   catalog.listings.filter((listing) => listing.price !== null).sort((a, b) => b.price! - a.price!)[0]

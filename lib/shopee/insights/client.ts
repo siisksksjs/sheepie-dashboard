@@ -21,6 +21,7 @@ export const ALLOWED_PATHS: ReadonlySet<string> = new Set(
     "discount/get_discount_list",
     "discount/get_discount",
     "order/get_order_detail",
+    "voucher/get_voucher",
   ].map((name) => `/api/v2/${name}`)
 )
 
@@ -428,6 +429,11 @@ export function createInsightsClient(
         }
       }
       return orders
+    },
+
+    /** How many times a voucher was used. */
+    async getVoucherUse(voucherId: number): Promise<number> {
+      return num((await readObject("voucher/get_voucher", { voucher_id: voucherId })).current_usage)
     },
 
     async getKeywords(itemId: number): Promise<Keyword[]> {

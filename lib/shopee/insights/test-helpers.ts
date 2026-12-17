@@ -44,6 +44,7 @@ export function fakeClient(overrides: Partial<InsightsClient> = {}) {
     ],
     listDiscounts: async () => [],
     getOrderLines: async () => new Map(),
+    getVoucherUse: async () => 0,
     ...overrides,
   }
   const client = Object.fromEntries(
@@ -64,6 +65,7 @@ export type FakeRun = { id: number; job: string; part: string; runDate: string; 
 export function fakeStore(options: {
   orders?: { id: string; orderSn: string }[]
   offers?: OfferWindow[]
+  vouchers?: { id: string; voucherId: number }[]
   shopeeOrders?: { id: string; orderSn: string; createdAt: Date }[]
 } = {}) {
   const data = {
@@ -78,6 +80,8 @@ export function fakeStore(options: {
     modelPrices: null as { readAt: Date; rows: ModelPrice[] } | null,
     extrasSales: [] as ExtrasSale[],
     ordersAskedSince: null as Date | null,
+    vouchersAskedSince: null as Date | null,
+    voucherUse: [] as [string, number][],
     discounts: null as { readAt: Date; rows: Discount[] } | null,
     runs: [] as FakeRun[],
   }
@@ -102,6 +106,11 @@ export function fakeStore(options: {
       return (options.shopeeOrders ?? []).filter((order) => order.createdAt >= since)
     },
     saveExtrasSales: async (rows) => void data.extrasSales.push(...rows),
+    vouchersSince: async (since) => {
+      data.vouchersAskedSince = since
+      return options.vouchers ?? []
+    },
+    saveVoucherUse: async (id, used) => void data.voucherUse.push([id, used]),
     saveDiscounts: async (readAt, rows) => void (data.discounts = { readAt, rows }),
     liveListingIds: async () => [10, 20],
     startRun: async (job, part, runDate) => data.runs.push({ id: data.runs.length + 1, job, part, runDate, status: "running" }),

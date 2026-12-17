@@ -26,7 +26,7 @@ const REVIEW_NEWS_DAYS = 3
 const CONVERSION_QUIET_HOURS = 14 * 24
 const BALANCE_QUIET_HOURS = 24
 const UNCLEAR_OFFER_QUIET_HOURS = 24
-const DAILY_PARTS = ["ads", "listings", "reviews", "buyers", "offers", "extras"]
+const DAILY_PARTS = ["ads", "listings", "reviews", "buyers", "offers", "extras", "vouchers"]
 const PART_LABELS: Record<string, string> = {
   ads: "Ads",
   listings: "Listings",
@@ -34,6 +34,7 @@ const PART_LABELS: Record<string, string> = {
   buyers: "Buyers",
   offers: "Prices and discounts",
   extras: "Checkout extras",
+  vouchers: "Vouchers",
   keywords: "Keywords",
   ads_hourly: "Hourly ad check",
 }
@@ -140,34 +141,37 @@ export async function sendPaceAlerts(deps: AlertDeps): Promise<{ sent: string[] 
   return sendEach(due, deps)
 }
 
-/**
- * Emails about checkout extras that may be half on Shopee. A new offer starts an
- * hour after it is sent at the earliest, so the hourly run is in time to stop it.
- */
+const SENT = [
+  { table: "shopee_extras_offers", key: "extras_unclear", what: "offer", risk: "a wrong price or gift" },
+  { table: "shopee_vouchers", key: "voucher_unclear", what: "voucher", risk: "the wrong discount" },
+]
+
+/** Emails about offers and vouchers that may be half on Shopee, while someone can still stop them. */
 export async function sendUnclearOffers(deps: AlertDeps): Promise<{ sent: string[] }> {
   const now = deps.now()
-  const rows = must(
-    await deps.supabase
-      .from("shopee_extras_offers")
-      .select("id, name, state, created_at, start_at, end_at")
-      .in("state", ["sending", "unclear"])
-      .gt("end_at", now.toISOString())
-      .order("created_at")
-  ) as { id: string; name: string; state: OfferState; created_at: string; start_at: string; end_at: string }[]
-  const unclear = rows.filter(
-    (row) => offerStatus({ state: row.state, startAt: row.start_at, endAt: row.end_at, createdAt: row.created_at }, now) === "unclear"
+  const due = await Promise.all(
+    SENT.map(async ({ table, key, what, risk }) => {
+      const rows = must(
+        await deps.supabase
+          .from(table)
+          .select("id, name, state, created_at, start_at, end_at")
+          .in("state", ["sending", "unclear"])
+          .gt("end_at", now.toISOString())
+          .order("created_at")
+      ) as { id: string; name: string; state: OfferState; created_at: string; start_at: string; end_at: string }[]
+      return rows
+        .filter((row) => offerStatus({ state: row.state, startAt: row.start_at, endAt: row.end_at, createdAt: row.created_at }, now) === "unclear")
+        .map((row) => ({
+          key: `${key}:${row.id}`,
+          quietHours: UNCLEAR_OFFER_QUIET_HOURS,
+          subject: `Sheepie: check the ${what} ${row.name} in Shopee`,
+          html:
+            `<p>${escapeHtml(row.name)} was not sent to Shopee completely. It may still start there with ${risk}, ` +
+            `from ${formatMoment(row.start_at)}. Press Stop ${what} to clean it up.</p>${link("offers")}`,
+        }))
+    })
   )
-  return sendEach(
-    unclear.map((row) => ({
-      key: `extras_unclear:${row.id}`,
-      quietHours: UNCLEAR_OFFER_QUIET_HOURS,
-      subject: `Sheepie: check the offer ${row.name} in Shopee`,
-      html:
-        `<p>${escapeHtml(row.name)} was not sent to Shopee completely, and it may still start there on ` +
-        `${formatMoment(row.start_at)} with a wrong price or gift. Press Stop offer to clean it up.</p>${link("offers")}`,
-    })),
-    deps
-  )
+  return sendEach(due.flat(), deps)
 }
 
 async function findLowReviews(

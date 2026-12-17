@@ -11,9 +11,11 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { approveExtras } from "@/lib/actions/extras"
+import type { WorstOrder } from "@/lib/grow/baskets"
 import { checkDraft, type Draft, type ExtraOption, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
-import { fromJakartaInput, toJakartaInput } from "@/lib/grow/extras-form"
+import { fromJakartaInput, parseRupiah, toJakartaInput } from "@/lib/grow/extras-form"
 import { formatMoment } from "@/lib/grow/format"
+import type { ServiceResult } from "@/lib/shopee/extras/service"
 import { formatCurrency } from "@/lib/utils"
 import { GrowSection, Warning } from "./data-note"
 
@@ -21,8 +23,13 @@ export type Extra = Draft["extras"][number]
 export const keyOf = ({ itemId, modelId }: Pick<Extra, "itemId" | "modelId">) => `${itemId}:${modelId}`
 export const optionOf = (extra: Extra, catalog: ExtrasCatalog) => catalog.options.find((option) => keyOf(option) === keyOf(extra))
 
-/** The state of an offer that is being made, from the first field to the approval. */
-export function useOffer(first: () => Draft, catalog: ExtrasCatalog, open: OpenOffer[], now: string) {
+/** The state of an offer or voucher that is being made, from the first field to the approval. */
+export function useDraft<D extends { id: string }>(
+  first: () => D,
+  check: (draft: D, at: Date) => string[],
+  send: (draft: D) => Promise<ServiceResult>,
+  now: string
+) {
   const router = useRouter()
   const [draft, setDraft] = useState(first)
   const [checkedAt, setCheckedAt] = useState(() => new Date(now))
@@ -30,21 +37,20 @@ export function useOffer(first: () => Draft, catalog: ExtrasCatalog, open: OpenO
   const [problem, setProblem] = useState<string | null>(null)
   const [sending, startSending] = useTransition()
 
-  const change = (part: Partial<Draft>) => {
+  const change = (part: Partial<D>) => {
     setProblem(null)
     setDraft((current) => ({ ...current, ...part }))
   }
-  const errors = checkDraft(draft, catalog, open, checkedAt)
 
   function review() {
     const at = new Date()
     setCheckedAt(at)
-    setReviewing(checkDraft(draft, catalog, open, at).length === 0)
+    setReviewing(check(draft, at).length === 0)
   }
 
   function approve() {
     startSending(async () => {
-      const result = await approveExtras(draft).catch(() => null)
+      const result = await send(draft).catch(() => null)
       if (result?.success) {
         toast.success(result.message)
         router.push("/grow?tab=offers")
@@ -52,14 +58,51 @@ export function useOffer(first: () => Draft, catalog: ExtrasCatalog, open: OpenO
       }
       setReviewing(false)
       // Without an answer it may have been sent, so the ID stays and cannot be used twice.
-      if (result) change({ id: crypto.randomUUID() })
+      if (result) setDraft((current) => ({ ...current, id: crypto.randomUUID() }))
       setProblem(result?.error ?? "No answer came back. Look in the list of offers before you try again.")
     })
   }
 
-  return { draft, change, errors, problem, sending, reviewing, setReviewing, review, approve }
+  return { draft, change, errors: check(draft, checkedAt), problem, sending, reviewing, setReviewing, review, approve }
 }
+
+export const useOffer = (first: () => Draft, catalog: ExtrasCatalog, open: OpenOffer[], now: string) =>
+  useDraft(first, (draft, at) => checkDraft(draft, catalog, open, at), approveExtras, now)
 export type Offer = ReturnType<typeof useOffer>
+
+/** Every product on sale, to tick. `noteFor` says what is special about one. */
+export function ProductChecks({
+  catalog, picked, onChange, noteFor,
+}: {
+  catalog: ExtrasCatalog
+  picked: number[]
+  onChange: (itemIds: number[]) => void
+  noteFor?: (itemId: number) => string | null
+}) {
+  return (
+    <ul className="grid gap-2 sm:grid-cols-2">
+      {catalog.listings.map(({ itemId, label, price }) => {
+        const note = noteFor?.(itemId)
+        return (
+          <li key={itemId}>
+            <Label htmlFor={`product-${itemId}`} className="glass-inset flex min-h-12 cursor-pointer items-center gap-3 rounded-[14px] px-3.5 py-3 leading-snug">
+              <Checkbox
+                id={`product-${itemId}`}
+                checked={picked.includes(itemId)}
+                onCheckedChange={(checked) => onChange(checked === true ? [...picked, itemId] : picked.filter((id) => id !== itemId))}
+              />
+              <span className="min-w-0 break-words">
+                {label}
+                {note && <span className="num mt-0.5 block text-[12.5px] font-normal text-muted-foreground">{note}</span>}
+              </span>
+              {price !== null && <span className="num ml-auto whitespace-nowrap text-muted-foreground">{formatCurrency(price)}</span>}
+            </Label>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 export function MainProducts({
   offer: { draft, change }, catalog, open, now, note,
@@ -72,37 +115,71 @@ export function MainProducts({
 }) {
   return (
     <GrowSection title="Main product" note={note}>
-      <ul className="grid gap-2 sm:grid-cols-2">
-        {catalog.listings.map(({ itemId, label, price }) => {
+      <ProductChecks
+        catalog={catalog}
+        picked={draft.mainItemIds}
+        onChange={(mainItemIds) => change({ mainItemIds })}
+        noteFor={(itemId) => {
           const other = open.find((row) => row.itemIds.includes(itemId) && Date.parse(row.endAt) > Date.parse(now))
-          return (
-            <li key={itemId}>
-              <Label htmlFor={`main-${itemId}`} className="glass-inset flex min-h-12 cursor-pointer items-center gap-3 rounded-[14px] px-3.5 py-3 leading-snug">
-                <Checkbox
-                  id={`main-${itemId}`}
-                  checked={draft.mainItemIds.includes(itemId)}
-                  onCheckedChange={(checked) =>
-                    change({
-                      mainItemIds: checked === true ? [...draft.mainItemIds, itemId] : draft.mainItemIds.filter((id) => id !== itemId),
-                    })
-                  }
-                />
-                <span className="min-w-0 break-words">
-                  {label}
-                  {other && (
-                    <span className="num mt-0.5 block text-[12.5px] font-normal text-muted-foreground">
-                      In “{other.name}” until {formatMoment(other.endAt)}
-                    </span>
-                  )}
-                </span>
-                {price !== null && <span className="num ml-auto whitespace-nowrap text-muted-foreground">{formatCurrency(price)}</span>}
-              </Label>
-            </li>
-          )
-        })}
-      </ul>
+          return other ? `In “${other.name}” until ${formatMoment(other.endAt)}` : null
+        }}
+      />
     </GrowSection>
   )
+}
+
+/** An amount in rupiah. 0 is shown as empty. */
+export function RupiahField({ id, label, value, onChange }: { id: string; label: string; value: number; onChange: (value: number) => void }) {
+  const [typing, setTyping] = useState(false)
+  const shown = value === 0 ? "" : typing ? String(value) : value.toLocaleString("id-ID")
+  return (
+    <div className="grid content-start gap-2">
+      <Label htmlFor={id}>{label} (Rp)</Label>
+      <Input
+        id={id}
+        className="num"
+        inputMode="numeric"
+        autoComplete="off"
+        value={shown}
+        onFocus={() => setTyping(true)}
+        onBlur={() => setTyping(false)}
+        onChange={(event) => onChange(parseRupiah(event.target.value))}
+      />
+    </div>
+  )
+}
+
+/** What the worst order with a gift or voucher leaves. A loss is an error, shown above the review button. */
+export function WorstOrderNote({ order, what }: { order: WorstOrder | null; what: "gift" | "voucher" }) {
+  if (!order || order.left < 0) return null
+  const { basket, left, withAd } = order
+  return (
+    <div className="num space-y-2 text-[14px]">
+      <p>
+        At today’s prices, an order with the {what} leaves at least about <strong>{formatCurrency(left)}</strong>, for {basket}.
+      </p>
+      {withAd &&
+        (withAd.left < 0 ? (
+          <Warning>
+            When an ad brought the order, {withAd.basket} loses about {formatCurrency(-withAd.left)}.
+          </Warning>
+        ) : (
+          <p>
+            When an ad brought the order, at least about <strong>{formatCurrency(withAd.left)}</strong>
+            {withAd.basket !== basket && <> ({withAd.basket})</>}.
+          </p>
+        ))}
+    </div>
+  )
+}
+
+/** Vouchers and gift deals that lose money when one order has both. */
+export function StackedLosses({ losses }: { losses: { name: string; basket: string; left: number }[] }) {
+  return losses.map(({ name, basket, left }) => (
+    <Warning key={name}>
+      A buyer can also get “{name}” in the same order. With both, {basket} loses about {formatCurrency(-left)}.
+    </Warning>
+  ))
 }
 
 /** Adds one colour or pack to the offer. */
@@ -147,14 +224,31 @@ export function AddOption({
   )
 }
 
+type Timed = Pick<Draft, "name" | "startAt" | "endAt">
+/** How soon Shopee lets it start. */
+export type Soonest = { label: string; inDialog: string; hours: number }
+const SOONEST_OFFER: Soonest = {
+  label: "As soon as Shopee allows, about an hour after you approve",
+  inDialog: "About an hour from now",
+  hours: 2,
+}
+
 /** The name and the dates. `children` is the one field that differs per kind of offer. */
-export function OfferDetails({ offer: { draft, change }, children }: { offer: Offer; children?: ReactNode }) {
+export function OfferDetails({
+  offer: { draft, change }, name = "Offer name", nameMax = 25, soonest = SOONEST_OFFER, children,
+}: {
+  offer: { draft: Timed; change: (part: Partial<Timed>) => void }
+  name?: string
+  nameMax?: number
+  soonest?: Soonest
+  children?: ReactNode
+}) {
   return (
     <GrowSection title="Details" note="Times are Jakarta time.">
       <div className="grid gap-5 sm:grid-cols-2">
         <div className="grid content-start gap-2">
-          <Label htmlFor="offer-name">Offer name</Label>
-          <Input id="offer-name" maxLength={25} value={draft.name} onChange={(event) => change({ name: event.target.value })} />
+          <Label htmlFor="offer-name">{name}</Label>
+          <Input id="offer-name" maxLength={nameMax} value={draft.name} onChange={(event) => change({ name: event.target.value })} />
         </div>
         {children ?? <div className="hidden sm:block" />}
         <div className="grid content-start gap-2">
@@ -171,10 +265,10 @@ export function OfferDetails({ offer: { draft, change }, children }: { offer: Of
               id="offer-soon"
               checked={draft.startAt === null}
               onCheckedChange={(checked) =>
-                change({ startAt: checked === true ? null : new Date(Date.now() + 2 * 3_600_000).toISOString() })
+                change({ startAt: checked === true ? null : new Date(Date.now() + soonest.hours * 3_600_000).toISOString() })
               }
             />
-            As soon as Shopee allows, about an hour after you approve
+            {soonest.label}
           </Label>
         </div>
         <div className="grid content-start gap-2">
@@ -192,7 +286,14 @@ export function OfferDetails({ offer: { draft, change }, children }: { offer: Of
 }
 
 /** What is still wrong, the way to the review, and the approval. `children` says what buyers get. */
-export function OfferReview({ offer, children }: { offer: Offer; children: ReactNode }) {
+export function OfferReview({
+  offer, what = "offer", soonest = SOONEST_OFFER, children,
+}: {
+  offer: Omit<Offer, "draft" | "change"> & { draft: Timed }
+  what?: "offer" | "voucher"
+  soonest?: Soonest
+  children: ReactNode
+}) {
   const { draft, errors, problem, sending, reviewing, setReviewing, review, approve } = offer
   return (
     <>
@@ -210,19 +311,19 @@ export function OfferReview({ offer, children }: { offer: Offer; children: React
         )}
       </div>
       <Button size="lg" className="w-full sm:w-auto" onClick={review} disabled={errors.length > 0 || sending}>
-        Review offer
+        Review {what}
       </Button>
 
       <Dialog open={reviewing} onOpenChange={(next) => !sending && setReviewing(next)}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Put “{draft.name}” on Shopee?</DialogTitle>
-            <DialogDescription>Buyers see it from the start time. You can stop it at any time, but not edit it.</DialogDescription>
+            <DialogDescription>It works from the start time. You can stop it at any time, but not edit it.</DialogDescription>
           </DialogHeader>
           <div className="num space-y-3 text-[14.5px]">
             {children}
             <p>
-              {draft.startAt ? formatMoment(draft.startAt) : "About an hour from now"} until {draft.endAt && formatMoment(draft.endAt)}
+              {draft.startAt ? formatMoment(draft.startAt) : soonest.inDialog} until {draft.endAt && formatMoment(draft.endAt)}
             </p>
           </div>
           <DialogFooter className="gap-2">

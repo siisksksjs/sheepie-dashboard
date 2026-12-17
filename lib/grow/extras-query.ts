@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { isQualifyingSalesStatus } from "@/supabase/functions/_shared/sales-metrics"
 import {
-  offerStatus, suggestGift, suggestOffer, summarizeExtras,
+  isOpen, offerStatus, suggestGift, suggestOffer, summarizeExtras,
   type Draft, type ExtrasCatalog, type ExtrasResult, type OfferState, type OfferStatus, type OpenOffer,
 } from "./extras"
 import { must } from "./load"
@@ -68,7 +68,6 @@ type SaleRow = {
 
 /** More product names than this do not fit in a label. */
 const MAX_NAMES = 2
-const OPEN: OfferStatus[] = ["sending", "scheduled", "running", "unclear"]
 
 async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, settings, unlinkedItemIds }: Offers): Promise<ExtrasCatalog> {
   const titleRows = must(
@@ -180,7 +179,7 @@ export async function loadExtras(supabase: SupabaseClient, now: Date, loaded?: O
   const all = loaded ?? (await loadOffers(supabase, now))
   const [catalog, offers] = await Promise.all([loadCatalog(supabase, all), loadSavedOffers(supabase, all.settings.feeRate, now)])
   const open = offers
-    .filter((offer) => OPEN.includes(offer.status))
+    .filter((offer) => isOpen(offer.status))
     .map((offer) => ({
       name: offer.name,
       itemIds: [...new Set([...offer.mainItems, ...offer.extras].map((item) => item.itemId))],

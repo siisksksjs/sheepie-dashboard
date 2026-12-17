@@ -1,72 +1,47 @@
 "use client"
 
-import { useState } from "react"
 import { X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import { smallestOrder, type Draft, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
-import { firstGift, parseRupiah, type DraftStart } from "@/lib/grow/extras-form"
+import { resolveStart, smallestOrder, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
+import { firstGift, type DraftStart } from "@/lib/grow/extras-form"
+import { stackedLoss, type OpenVoucher } from "@/lib/grow/vouchers"
 import { formatCurrency } from "@/lib/utils"
-import { GrowSection, Warning } from "./data-note"
-import { AddOption, keyOf, MainProducts, mainNames, OfferDetails, OfferReview, optionOf, useOffer } from "./offer-fields"
-
-/** What the lowest spend means for the profit. A loss is an error, shown above the review button. */
-function SpendCheck({ draft, catalog }: { draft: Draft; catalog: ExtrasCatalog }) {
-  const order = smallestOrder(draft, catalog)
-  if (!order || order.left < 0) return null
-  const { basket, left, withAd } = order
-  return (
-    <div className="num space-y-2 text-[14px]">
-      <p>
-        At today’s prices, an order with the gift leaves at least about <strong>{formatCurrency(left)}</strong>, for {basket}.
-      </p>
-      {withAd &&
-        (withAd.left < 0 ? (
-          <Warning>
-            When an ad brought the order, {withAd.basket} loses about {formatCurrency(-withAd.left)}.
-          </Warning>
-        ) : (
-          <p>
-            When an ad brought the order, at least about <strong>{formatCurrency(withAd.left)}</strong>
-            {withAd.basket !== basket && <> ({withAd.basket})</>}.
-          </p>
-        ))}
-    </div>
-  )
-}
-
-function SpendField({ value, onChange }: { value: number; onChange: (value: number) => void }) {
-  const [typing, setTyping] = useState(false)
-  const shown = value === 0 ? "" : typing ? String(value) : value.toLocaleString("id-ID")
-  return (
-    <div className="grid gap-2 sm:max-w-[280px]">
-      <Label htmlFor="gift-spend">Lowest spend (Rp)</Label>
-      <Input
-        id="gift-spend"
-        className="num"
-        inputMode="numeric"
-        autoComplete="off"
-        value={shown}
-        onFocus={() => setTyping(true)}
-        onBlur={() => setTyping(false)}
-        onChange={(event) => onChange(parseRupiah(event.target.value))}
-      />
-    </div>
-  )
-}
+import { GrowSection } from "./data-note"
+import {
+  AddOption, keyOf, MainProducts, mainNames, OfferDetails, OfferReview, optionOf, RupiahField, StackedLosses, useOffer, WorstOrderNote,
+} from "./offer-fields"
 
 export function GiftForm({
-  catalog, open, start, now,
+  catalog, open, vouchers, start, now,
 }: {
   catalog: ExtrasCatalog
   open: OpenOffer[]
+  vouchers: OpenVoucher[]
   start: DraftStart | null
   now: string
 }) {
   const offer = useOffer(() => firstGift(crypto.randomUUID(), start, catalog, new Date(now)), catalog, open, now)
   const { draft, change } = offer
+  const gift = {
+    name: draft.name,
+    itemIds: draft.mainItemIds,
+    minSpend: draft.minSpend ?? 0,
+    giftCost: Math.max(0, ...draft.extras.map((extra) => optionOf(extra, catalog)?.cost ?? 0)),
+    startAt: draft.startAt === null ? resolveStart(null, new Date(now)).toISOString() : draft.startAt,
+    endAt: draft.endAt,
+  }
+  const check = (
+    <>
+      <WorstOrderNote order={smallestOrder(draft, catalog)} what="gift" />
+      <StackedLosses
+        losses={vouchers.flatMap((voucher) => {
+          const loss = stackedLoss({ ...voucher, start: new Date(voucher.startAt), end: new Date(voucher.endAt) }, gift, catalog)
+          return loss ? { name: voucher.name, ...loss } : []
+        })}
+      />
+    </>
+  )
   return (
     <div className="space-y-4">
       <MainProducts offer={offer} catalog={catalog} open={open} now={now} note="Buyers of any of these can get the gift. All colours and packs count." />
@@ -111,8 +86,10 @@ export function GiftForm({
 
       <GrowSection title="Lowest spend" note="What a buyer must spend on the main products to get the gift.">
         <div className="space-y-4">
-          <SpendField value={draft.minSpend ?? 0} onChange={(minSpend) => change({ minSpend })} />
-          <SpendCheck draft={draft} catalog={catalog} />
+          <div className="sm:max-w-[280px]">
+            <RupiahField id="gift-spend" label="Lowest spend" value={draft.minSpend ?? 0} onChange={(minSpend) => change({ minSpend })} />
+          </div>
+          {check}
         </div>
       </GrowSection>
 
@@ -135,7 +112,7 @@ export function GiftForm({
             )
           })}
         </ul>
-        <SpendCheck draft={draft} catalog={catalog} />
+        {check}
       </OfferReview>
     </div>
   )

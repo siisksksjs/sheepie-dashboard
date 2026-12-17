@@ -38,6 +38,9 @@ export interface InsightsStore {
   offerWindows(): Promise<OfferWindow[]>
   shopeeOrdersSince(since: Date): Promise<{ id: string; orderSn: string; createdAt: Date }[]>
   saveExtrasSales(rows: ExtrasSale[]): Promise<void>
+  /** Vouchers on Shopee that were still running at `since` or later. */
+  vouchersSince(since: Date): Promise<{ id: string; voucherId: number }[]>
+  saveVoucherUse(id: string, used: number): Promise<void>
   /** Listings that were live at the latest reading. */
   liveListingIds(): Promise<number[]>
   startRun(job: string, part: string, runDate: string): Promise<number>
@@ -254,6 +257,22 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
         })),
         "order_id,offer_id,item_id,model_id,is_extra"
       ),
+
+    async vouchersSince(since) {
+      const { data, error } = await supabase
+        .from("shopee_vouchers")
+        .select("id, voucher_id")
+        .not("voucher_id", "is", null)
+        .gte("end_at", since.toISOString())
+        .order("created_at")
+      if (error) fail("vouchersSince", error)
+      return (data ?? []).map((row) => ({ id: row.id as string, voucherId: Number(row.voucher_id) }))
+    },
+
+    async saveVoucherUse(id, used) {
+      const { error } = await supabase.from("shopee_vouchers").update({ used }).eq("id", id)
+      if (error) fail("saveVoucherUse", error)
+    },
 
     async liveListingIds() {
       const latest = await supabase

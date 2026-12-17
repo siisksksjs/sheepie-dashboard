@@ -6,14 +6,15 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { stopExtras } from "@/lib/actions/extras"
+import { stopVoucher } from "@/lib/actions/vouchers"
 
-export function StopExtras({ id, name }: { id: string; name: string }) {
+export function StopOffer({ id, name, what = "offer" }: { id: string; name: string; what?: "offer" | "voucher" }) {
   const [open, setOpen] = useState(false)
   const [stopping, startStopping] = useTransition()
 
   function stop() {
     startStopping(async () => {
-      const result = await stopExtras(id).catch(() => null)
+      const result = await (what === "voucher" ? stopVoucher(id) : stopExtras(id)).catch(() => null)
       if (result?.success) {
         toast.success(result.message)
         setOpen(false)
@@ -25,7 +26,7 @@ export function StopExtras({ id, name }: { id: string; name: string }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm">
-          Stop offer
+          Stop {what}
         </Button>
       </DialogTrigger>
       <DialogContent>
@@ -40,7 +41,7 @@ export function StopExtras({ id, name }: { id: string; name: string }) {
             Keep it running
           </Button>
           <Button variant="destructive" onClick={stop} disabled={stopping}>
-            {stopping ? "Stopping…" : "Stop offer"}
+            {stopping ? "Stopping…" : `Stop ${what}`}
           </Button>
         </DialogFooter>
       </DialogContent>

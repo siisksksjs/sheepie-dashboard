@@ -93,3 +93,14 @@ describe("shopee gifts migration", () => {
     expect(sql).toBe("ALTER TABLE shopee_extras_offers ADD COLUMN min_spend NUMERIC(14,0) CHECK (min_spend > 0);")
   })
 })
+
+describe("shopee vouchers migration", () => {
+  it("is readable by signed-in users and changed only by the server", async () => {
+    const sql = await readFile("supabase/migrations/20261217000100_add_shopee_vouchers.sql", "utf8")
+    expect(sql).toContain("ALTER TABLE shopee_vouchers ENABLE ROW LEVEL SECURITY")
+    expect(sql).toContain("REVOKE ALL ON shopee_vouchers FROM PUBLIC, anon, authenticated")
+    expect(sql).toContain("GRANT ALL ON shopee_vouchers TO service_role")
+    expect(sql).toContain("GRANT SELECT ON shopee_vouchers TO authenticated")
+    expect(sql).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]* TO authenticated/)
+  })
+})
