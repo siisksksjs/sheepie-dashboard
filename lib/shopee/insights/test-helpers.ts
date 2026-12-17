@@ -80,7 +80,7 @@ export function fakeStore(options: {
     modelPrices: null as { readAt: Date; rows: ModelPrice[] } | null,
     extrasSales: [] as ExtrasSale[],
     ordersAskedSince: null as Date | null,
-    vouchersAskedSince: null as Date | null,
+    vouchersAsked: [] as Date[],
     voucherUse: [] as [string, number][],
     discounts: null as { readAt: Date; rows: Discount[] } | null,
     runs: [] as FakeRun[],
@@ -106,8 +106,8 @@ export function fakeStore(options: {
       return (options.shopeeOrders ?? []).filter((order) => order.createdAt >= since)
     },
     saveExtrasSales: async (rows) => void data.extrasSales.push(...rows),
-    vouchersSince: async (since) => {
-      data.vouchersAskedSince = since
+    vouchersBetween: async (from, to) => {
+      data.vouchersAsked = [from, to]
       return options.vouchers ?? []
     },
     saveVoucherUse: async (id, used) => void data.voucherUse.push([id, used]),

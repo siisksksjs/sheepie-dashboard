@@ -167,7 +167,7 @@ const extras: Part = async ({ client, store, now }) => {
 
 /** How often each voucher was used. */
 const vouchers: Part = async ({ client, store, now }) => {
-  const open = await store.vouchersSince(new Date(now().getTime() - VOUCHER_DAYS * 86_400_000))
+  const open = await store.vouchersBetween(new Date(now().getTime() - VOUCHER_DAYS * 86_400_000), now())
   const errors: string[] = []
   for (const { id, voucherId } of open) {
     try {

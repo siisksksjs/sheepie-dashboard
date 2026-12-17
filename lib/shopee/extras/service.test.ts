@@ -101,7 +101,7 @@ describe("approveOffer", () => {
 
   it("says why Shopee refused, and keeps no deal", async () => {
     const { deps, saved, log } = setup({ refuse: "The product is no stock" })
-    expect(await approveOffer(draft(), WHO, deps)).toEqual({ success: false, error: "Shopee said: The product is no stock" })
+    expect(await approveOffer(draft(), WHO, deps)).toEqual({ success: false, error: "Shopee said: The product is no stock", canResend: true })
     expect(saved.get(draft().id)).toMatchObject({ state: "failed", dealId: null, message: "Shopee said: The product is no stock" })
     expect(log[1][2]).toMatch(/^Not sent/)
   })

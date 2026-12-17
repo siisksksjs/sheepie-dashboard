@@ -8,9 +8,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { extraProfit, type ExtraOption, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
 import { firstDraft, parseRupiah, type DraftStart } from "@/lib/grow/extras-form"
+import { stackedExtraLoss, type OpenVoucher } from "@/lib/grow/vouchers"
 import { formatCurrency } from "@/lib/utils"
 import { GrowSection } from "./data-note"
-import { AddOption, keyOf, MainProducts, mainNames, OfferDetails, OfferReview, optionOf, useOffer, type Extra } from "./offer-fields"
+import {
+  AddOption, keyOf, MainProducts, mainNames, OfferDetails, offerDates, OfferReview, optionOf, useOffer, VoucherLosses, type Extra,
+} from "./offer-fields"
 
 function ExtraRow({
   option, extra, feeRate, onPrice, onRemove,
@@ -72,15 +75,26 @@ function ExtraRow({
 }
 
 export function ExtrasForm({
-  catalog, open, start, now,
+  catalog, open, vouchers, start, now,
 }: {
   catalog: ExtrasCatalog
   open: OpenOffer[]
+  vouchers: OpenVoucher[]
   start: DraftStart | null
   now: string
 }) {
   const offer = useOffer(() => firstDraft(crypto.randomUUID(), start, catalog, new Date(now)), catalog, open, now)
   const { draft, change } = offer
+  const extras = {
+    name: draft.name,
+    mainItemIds: draft.mainItemIds,
+    extras: draft.extras.flatMap((extra) => {
+      const { label, cost } = optionOf(extra, catalog) ?? { label: "", cost: null }
+      return cost === null ? [] : { itemId: extra.itemId, label, price: extra.price, cost }
+    }),
+    ...offerDates(draft, now),
+  }
+  const voucherLosses = <VoucherLosses vouchers={vouchers} lossWith={(voucher) => stackedExtraLoss(voucher, extras, catalog)} />
   return (
     <div className="space-y-4">
       <MainProducts offer={offer} catalog={catalog} open={open} now={now} note="Buyers of any of these see the extra. All colours and packs count." />
@@ -110,6 +124,7 @@ export function ExtrasForm({
           catalog={catalog}
           onAdd={({ itemId, modelId }) => change({ extras: [...draft.extras, { itemId, modelId, price: 0 }] })}
         />
+        <div className="mt-4 space-y-2 empty:hidden">{voucherLosses}</div>
       </GrowSection>
 
       <OfferDetails offer={offer}>
@@ -145,6 +160,7 @@ export function ExtrasForm({
             )
           })}
         </ul>
+        {voucherLosses}
       </OfferReview>
     </div>
   )

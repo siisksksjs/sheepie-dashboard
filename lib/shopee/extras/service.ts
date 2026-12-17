@@ -43,10 +43,11 @@ export type ServiceDeps = {
   load: () => Promise<{ catalog: ExtrasCatalog; open: OpenOffer[] }>
   now: () => Date
 }
-export type ServiceResult = { success: true; message: string } | { success: false; error: string }
+/** `canResend` means nothing is left on Shopee, so it may be sent again under a new ID. */
+export type ServiceResult = { success: true; message: string } | { success: false; error: string; canResend?: boolean }
 
 export const NO_CONNECTION = "The connection to Shopee is being renewed. Try again in 15 minutes."
-const failed = (error: string): ServiceResult => ({ success: false, error })
+const failed = (error: string): { success: false; error: string } => ({ success: false, error })
 
 /** Checks an offer again, saves it and puts it on Shopee. Each ID is sent once. */
 export async function approveOffer(input: unknown, who: string, deps: ServiceDeps): Promise<ServiceResult> {
@@ -90,7 +91,7 @@ export async function approveOffer(input: unknown, who: string, deps: ServiceDep
     return { success: true, message: `${offer.name} is on Shopee. It starts ${formatMoment(offer.startAt)}.` }
   }
   await deps.store.log(offer.id, who, `${result.state === "failed" ? "Not sent" : "Not clear if sent"}: ${result.message}`)
-  return failed(result.message ?? "The offer was not sent.")
+  return { ...failed(result.message ?? "The offer was not sent."), ...(result.state === "failed" ? { canResend: true } : {}) }
 }
 
 /** Takes an offer off Shopee. Also cleans up one that may be half there. */

@@ -4,10 +4,10 @@ import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { isQualifyingSalesStatus } from "@/supabase/functions/_shared/sales-metrics"
 import {
   isOpen, offerStatus, suggestGift, suggestOffer, summarizeExtras,
-  type Draft, type ExtrasCatalog, type ExtrasResult, type OfferState, type OfferStatus, type OpenOffer,
+  type Draft, type ExtraOption, type ExtrasCatalog, type ExtrasResult, type OfferState, type OfferStatus, type OpenOffer,
 } from "./extras"
 import { must } from "./load"
-import { modelLabel } from "./offers"
+import { modelLabel, type OfferModel } from "./offers"
 import { loadOffers, type Offers } from "./offers-query"
 import { rowForListing, rowLabel } from "./products"
 import type { GrowSettings } from "./settings"
@@ -69,6 +69,22 @@ type SaleRow = {
 /** More product names than this do not fit in a label. */
 const MAX_NAMES = 2
 
+export function toOption(model: OfferModel, listing: string, stockBySku: ReadonlyMap<string, number>): ExtraOption {
+  return {
+    itemId: model.itemId,
+    modelId: model.modelId,
+    label: modelLabel(model),
+    listing,
+    isKit: model.isKit,
+    packs: model.packs,
+    price: model.price,
+    cost: model.cost,
+    lowest: model.safe.asExtra,
+    withAds: model.safe.withAds,
+    counted: model.isKit ? null : (stockBySku.get(model.sku) ?? null),
+  }
+}
+
 async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, settings, unlinkedItemIds }: Offers): Promise<ExtrasCatalog> {
   const titleRows = must(
     await fetchAllRows<{ item_id: number; item_name: string | null }>(() =>
@@ -76,13 +92,14 @@ async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, setti
     )
   )
   const titles = new Map(titleRows.map((row) => [Number(row.item_id), row.item_name]))
+  const titleOf = (itemId: number) => titles.get(itemId) || `Listing ${itemId}`
   const byListing = new Map<number, Offers["models"]>()
   for (const model of models) byListing.set(model.itemId, [...(byListing.get(model.itemId) ?? []), model])
 
   const labels = new Map<number, string>()
   const used = new Set<string>()
   for (const [itemId, options] of byListing) {
-    const title = titles.get(itemId) || `Listing ${itemId}`
+    const title = titleOf(itemId)
     const row = rowForListing(options.map((option) => option.sku), new Set(options.filter((option) => option.isKit).map((option) => option.sku)))
     const isPlain = row !== null && row !== "kits" && row !== "other"
     const names = [...new Set(options.map((option) => option.name))]
@@ -94,23 +111,16 @@ async function loadCatalog(supabase: SupabaseClient, { models, stockBySku, setti
   return {
     feeRate: settings.feeRate,
     packagingCost: settings.packagingCost,
-    listings: [...byListing].map(([itemId, options]) => {
-      const singles = options.filter((option) => option.packs === 1 && !option.isKit).map((option) => option.price)
-      return { itemId, label: labels.get(itemId)!, price: singles.length > 0 ? Math.min(...singles) : null, hasUnlinked: unlinkedItemIds.has(itemId) }
-    }),
-    options: models.map((model) => ({
-      itemId: model.itemId,
-      modelId: model.modelId,
-      label: modelLabel(model),
-      listing: labels.get(model.itemId)!,
-      isKit: model.isKit,
-      packs: model.packs,
-      price: model.price,
-      cost: model.cost,
-      lowest: model.safe.asExtra,
-      withAds: model.safe.withAds,
-      counted: model.isKit ? null : (stockBySku.get(model.sku) ?? null),
-    })),
+    listings: [
+      ...[...byListing].map(([itemId, options]) => {
+        const singles = options.filter((option) => option.packs === 1 && !option.isKit).map((option) => option.price)
+        return { itemId, label: labels.get(itemId)!, price: singles.length > 0 ? Math.min(...singles) : null, hasUnlinked: unlinkedItemIds.has(itemId) }
+      }),
+      ...[...unlinkedItemIds]
+        .filter((itemId) => !byListing.has(itemId))
+        .map((itemId) => ({ itemId, label: titleOf(itemId), price: null, hasUnlinked: true })),
+    ],
+    options: models.map((model) => toOption(model, labels.get(model.itemId)!, stockBySku)),
   }
 }
 

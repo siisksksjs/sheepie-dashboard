@@ -21,7 +21,8 @@ const draft = (extra: Partial<VoucherDraft> = {}): VoucherDraft => ({
   percent: null, amount: 15_000, minSpend: 300_000, quantity: 100, startAt: null, endAt: "2026-12-31T16:59:00Z", ...extra,
 })
 
-function setup({ connected = true, refuse = "" } = {}) {
+function setup({ connected = true, refuse = "", lost = false, broken = "" } = {}) {
+  let now = NOW
   const saved = new Map<string, StoredVoucher>()
   const log: string[] = []
   const calls: string[] = []
@@ -29,6 +30,7 @@ function setup({ connected = true, refuse = "" } = {}) {
   const client: VoucherClient = {
     create: async (terms) => {
       calls.push("create")
+      if (lost) throw new TypeError("fetch failed")
       if (refuse) throw new ShopeeApiError("voucher.x", `Shopee API /x: voucher.x - ${refuse}`)
       made = terms
       return 5
@@ -43,9 +45,12 @@ function setup({ connected = true, refuse = "" } = {}) {
     get: async (id) => saved.get(id) ?? null,
     update: async (id, change) => void saved.set(id, { ...saved.get(id)!, ...change }),
     voucherIds: async () => [...saved.values()].flatMap((voucher) => voucher.voucherId ?? []),
-    log: async (_id, who, what) => void log.push(`${who}: ${what}`),
+    log: async (_id, who, what) => {
+      if (what === broken) throw new Error("database down")
+      log.push(`${who}: ${what}`)
+    },
   }
-  return { saved, log, calls, deps: { store, connect: async () => (connected ? client : null), load: async () => catalog, now: () => NOW } }
+  return { later: (minutes: number) => void (now = new Date(now.getTime() + minutes * 60_000)), saved, log, calls, deps: { store, connect: async () => (connected ? client : null), load: async () => catalog, now: () => now } }
 }
 
 describe("approveVoucher", () => {
@@ -86,9 +91,26 @@ describe("approveVoucher", () => {
 
   it("keeps what Shopee said when it refused", async () => {
     const { deps, saved, log } = setup({ refuse: "Duplicated voucher code." })
-    expect(await approveVoucher(draft(), WHO, deps)).toEqual({ success: false, error: "Shopee said: Duplicated voucher code." })
+    expect(await approveVoucher(draft(), WHO, deps)).toEqual({ success: false, error: "Shopee said: Duplicated voucher code.", canResend: true })
     expect(saved.get(draft().id)).toMatchObject({ state: "failed", code: "HEMAT", voucherId: null })
     expect(log[1]).toMatch(/Not sent/)
+  })
+})
+
+describe("a lost answer", () => {
+  it("cannot be sent again, and is only called stopped once Shopee had time to show it", async () => {
+    const { deps, saved, calls, later } = setup({ lost: true })
+    const result = await approveVoucher(draft(), WHO, deps)
+    expect(result).toEqual({ success: false, error: expect.stringMatching(/may still be on Shopee/) })
+    expect(saved.get(draft().id)).toMatchObject({ state: "unclear", voucherId: null })
+    expect(await approveVoucher(draft(), WHO, deps)).toEqual({ success: false, error: expect.stringMatching(/already sent/) })
+    expect(calls).toEqual(["create"])
+
+    expect(await stopSavedVoucher(draft().id, WHO, deps)).toEqual({ success: false, error: expect.stringMatching(/does not show.*10:10/) })
+    expect(saved.get(draft().id)!.state).toBe("unclear")
+    later(11)
+    expect((await stopSavedVoucher(draft().id, WHO, deps)).success).toBe(true)
+    expect(saved.get(draft().id)!.state).toBe("stopped")
   })
 })
 

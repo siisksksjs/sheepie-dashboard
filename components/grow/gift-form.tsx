@@ -3,13 +3,13 @@
 import { X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { resolveStart, smallestOrder, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
+import { smallestOrder, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
 import { firstGift, type DraftStart } from "@/lib/grow/extras-form"
 import { stackedLoss, type OpenVoucher } from "@/lib/grow/vouchers"
 import { formatCurrency } from "@/lib/utils"
 import { GrowSection } from "./data-note"
 import {
-  AddOption, keyOf, MainProducts, mainNames, OfferDetails, OfferReview, optionOf, RupiahField, StackedLosses, useOffer, WorstOrderNote,
+  AddOption, keyOf, MainProducts, mainNames, OfferDetails, offerDates, OfferReview, optionOf, RupiahField, useOffer, VoucherLosses, WorstOrderNote,
 } from "./offer-fields"
 
 export function GiftForm({
@@ -28,18 +28,12 @@ export function GiftForm({
     itemIds: draft.mainItemIds,
     minSpend: draft.minSpend ?? 0,
     giftCost: Math.max(0, ...draft.extras.map((extra) => optionOf(extra, catalog)?.cost ?? 0)),
-    startAt: draft.startAt === null ? resolveStart(null, new Date(now)).toISOString() : draft.startAt,
-    endAt: draft.endAt,
+    ...offerDates(draft, now),
   }
   const check = (
     <>
       <WorstOrderNote order={smallestOrder(draft, catalog)} what="gift" />
-      <StackedLosses
-        losses={vouchers.flatMap((voucher) => {
-          const loss = stackedLoss({ ...voucher, start: new Date(voucher.startAt), end: new Date(voucher.endAt) }, gift, catalog)
-          return loss ? { name: voucher.name, ...loss } : []
-        })}
-      />
+      <VoucherLosses vouchers={vouchers} lossWith={(voucher) => stackedLoss(voucher, gift, catalog)} />
     </>
   )
   return (

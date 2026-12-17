@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import type { ExtraOption, ExtrasCatalog } from "./extras"
 import {
-  checkVoucher, countReach, discountAt, parseVoucher, stackedLoss, suggestVoucher, voucherOrder,
-  type OpenGift, type VoucherDraft,
+  checkVoucher, countReach, discountAt, parseVoucher, restockLoss, stackedExtraLoss, stackedLoss, suggestVoucher, voucherOrder,
+  type OpenExtra, type OpenGift, type VoucherDraft,
 } from "./vouchers"
 
 const NOW = new Date("2026-12-17T03:00:00Z")
@@ -93,6 +93,7 @@ describe("checkVoucher", () => {
     ["100 percent", { percent: 100 }, /1 to 90/],
     ["half a percent", { percent: 2.5 }, /1 to 90/],
     ["no maximum", { percent: 5, amount: 0 }, /maximum/],
+    ["a maximum with zeros too many", { percent: 5, amount: 20_000_001 }, /cannot be more than/],
     ["a maximum below the first discount", { percent: 10, amount: 20_000 }, /at least Rp 30\.000/],
     ["no lowest spend", { minSpend: 0 }, /lowest spend/],
     ["a lowest spend with zeros too many", { minSpend: 30_000_000 }, /20\.000\.000/],
@@ -144,8 +145,53 @@ describe("stackedLoss", () => {
     expect(stackedLoss(voucher, { ...gift, itemIds: [10] }, catalog)).toBeNull()
     expect(stackedLoss(voucher, { ...gift, startAt: "2027-01-01T00:00:00Z", endAt: "2027-01-02T00:00:00Z" }, catalog)).toBeNull()
   })
+  it("names an order that really gets the gift", () => {
+    // Masks that earn little reach the same spend, but have no gift.
+    const thin = { ...catalog, options: catalog.options.map((row) => (row.itemId === 20 ? { ...row, cost: 150_000 } : row)) }
+    const pillowGift = { ...gift, itemIds: [10], minSpend: 838_000, giftCost: 340_000 }
+    const all = { ...voucher, wholeShop: true, itemIds: [] }
+    expect(stackedLoss(all, pillowGift, catalog)).toEqual({ basket: "1 x Pillow", left: Math.round((838_000 - 15_000) * 0.72) - 257_720 - 340_000 })
+    expect(stackedLoss(all, { ...pillowGift, giftCost: 330_000 }, thin)).toBeNull()
+  })
   it("knows that a whole-shop voucher shares everything", () => {
     expect(stackedLoss({ ...voucher, wholeShop: true, itemIds: [] }, gift, catalog)).not.toBeNull()
+  })
+})
+
+describe("stackedExtraLoss", () => {
+  const shop: ExtrasCatalog = {
+    feeRate: 0.17, packagingCost: 3_000,
+    listings: [{ itemId: 1, label: "A", price: 88_000, hasUnlinked: false }, { itemId: 2, label: "B", price: 260_000, hasUnlinked: false }],
+    options: [option(1, 1, "A", 88_000, 40_000), option(2, 2, "B", 260_000, 180_000)],
+  }
+  const voucher = { ...draft({ itemIds: [1, 2], amount: 40_000 }), start: new Date("2026-12-17T04:00:00Z"), end: new Date("2026-12-31T00:00:00Z") }
+  const extra: OpenExtra = {
+    name: "Add B", mainItemIds: [1], extras: [{ itemId: 2, label: "B", price: 217_000, cost: 180_000 }], startAt: "2026-12-18T00:00:00Z", endAt: "2026-12-30T00:00:00Z",
+  }
+
+  it("finds the loss when a cheaper extra helps to reach the lowest spend", () => {
+    expect(voucherOrder(voucher, shop)!.left).toBe(32_640)
+    // (88,000 + 217,000 - 40,000) x 0.83 - 220,000 - 3,000
+    expect(stackedExtraLoss(voucher, extra, shop)).toEqual({ basket: "1 x B as an extra and 1 x A", left: -3_050 })
+  })
+  it("counts the main product also when the voucher is not for it", () => {
+    const other = { ...extra, mainItemIds: [3] }
+    const more = { ...shop, options: [...shop.options, option(3, 3, "C", 500_000, 100_000)] }
+    expect(stackedExtraLoss({ ...voucher, itemIds: [2], minSpend: 200_000 }, other, more)).toBeNull()
+  })
+  it("says nothing at another time or for an extra outside the voucher", () => {
+    expect(stackedExtraLoss(voucher, { ...extra, startAt: "2027-01-01T00:00:00Z", endAt: "2027-01-02T00:00:00Z" }, shop)).toBeNull()
+    expect(stackedExtraLoss({ ...voucher, itemIds: [1] }, extra, shop)).toBeNull()
+  })
+})
+
+describe("restockLoss", () => {
+  it("warns about an option that is sold out now", () => {
+    const thin = option(20, 9, "Old mask", 300_000, 210_000)
+    expect(restockLoss(draft(), [thin], catalog)).toEqual({ basket: "1 x Old mask", left: Math.round(285_000 * 0.72) - 210_000 })
+    expect(restockLoss(draft(), [{ ...thin, itemId: 10 }], catalog)).toBeNull()
+    expect(restockLoss(draft(), [{ ...thin, cost: null }], catalog)).toBeNull()
+    expect(restockLoss(draft(), [{ ...thin, cost: 100_000 }], catalog)).toBeNull()
   })
 })
 

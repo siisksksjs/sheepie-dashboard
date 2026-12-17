@@ -4,7 +4,7 @@ import Link from "next/link"
 import { ExtrasForm } from "@/components/grow/extras-form"
 import { PageHeader } from "@/components/ui/page"
 import { startFrom } from "@/lib/grow/extras-form"
-import { getExtras } from "@/lib/grow/queries"
+import { getOfferPlans } from "@/lib/grow/queries"
 
 export const metadata: Metadata = {
   title: "New checkout extra",
@@ -17,7 +17,7 @@ export const maxDuration = 60
 export default async function NewExtraPage({ searchParams }: { searchParams: Promise<{ from?: string | string[] }> }) {
   const { from } = await searchParams
   const now = new Date()
-  const extras = await getExtras(now)
+  const { extras, vouchers } = await getOfferPlans(now)
   return (
     <div className="mx-auto max-w-[820px]">
       <Link href="/grow?tab=offers" className="text-sm font-semibold text-primary underline-offset-4 hover:underline">
@@ -30,6 +30,7 @@ export default async function NewExtraPage({ searchParams }: { searchParams: Pro
       <ExtrasForm
         catalog={extras.catalog}
         open={extras.open}
+        vouchers={vouchers.open}
         start={startFrom(from, extras.suggestion, extras.offers)}
         now={now.toISOString()}
       />

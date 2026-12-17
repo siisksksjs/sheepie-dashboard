@@ -65,26 +65,29 @@ export async function publishVoucher(
     try {
       // Without an answer, the voucher may still have been made.
       voucherId ??= await find(terms, client, new Set([...before.map((voucher) => voucher.voucherId), ...(await takenIds())]))
-      if (voucherId !== null) await takeOff(voucherId, false, client)
+      if (voucherId === null) throw error
+      await takeOff(voucherId, false, client)
       return failed(message)
     } catch {
+      // A voucher can show up late, and works as soon as it does.
       // Never "failed" here: that would drop the Stop button of a voucher that may start.
       return { state: "unclear", voucherId, code: null, message: `${message} It may still be on Shopee.` }
     }
   }
 }
 
-/** Resolves when the voucher is off Shopee, also when it was never there. */
+/** Resolves when the voucher is off Shopee. False when Shopee does not show it, so it was never made or comes late. */
 export async function stopVoucher(
   voucher: { voucherId: number | null; name: string; start: Date },
   { client, takenIds, now }: Deps & { now: () => Date }
-): Promise<void> {
+): Promise<boolean> {
   const voucherId = voucher.voucherId ?? (await find(voucher, client, await takenIds()))
-  if (voucherId === null) return
+  if (voucherId === null) return false
   try {
     await takeOff(voucherId, voucher.start <= now(), client)
   } catch (problem) {
     // Someone may have ended it in Seller Centre already.
     if ((await client.listOpen()).some((open) => open.voucherId === voucherId)) throw problem
   }
+  return true
 }

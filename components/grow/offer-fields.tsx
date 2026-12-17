@@ -11,10 +11,11 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { approveExtras } from "@/lib/actions/extras"
-import type { WorstOrder } from "@/lib/grow/baskets"
-import { checkDraft, type Draft, type ExtraOption, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
+import type { BasketResult, WorstOrder } from "@/lib/grow/baskets"
+import { checkDraft, resolveStart, type Draft, type ExtraOption, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
 import { fromJakartaInput, parseRupiah, toJakartaInput } from "@/lib/grow/extras-form"
 import { formatMoment } from "@/lib/grow/format"
+import type { OpenVoucher } from "@/lib/grow/vouchers"
 import type { ServiceResult } from "@/lib/shopee/extras/service"
 import { formatCurrency } from "@/lib/utils"
 import { GrowSection, Warning } from "./data-note"
@@ -57,8 +58,8 @@ export function useDraft<D extends { id: string }>(
         return
       }
       setReviewing(false)
-      // Without an answer it may have been sent, so the ID stays and cannot be used twice.
-      if (result) setDraft((current) => ({ ...current, id: crypto.randomUUID() }))
+      // It may be on Shopee unless the answer says otherwise. Then the ID stays, so it cannot be sent twice.
+      if (result?.canResend) setDraft((current) => ({ ...current, id: crypto.randomUUID() }))
       setProblem(result?.error ?? "No answer came back. Look in the list of offers before you try again.")
     })
   }
@@ -181,6 +182,23 @@ export function StackedLosses({ losses }: { losses: { name: string; basket: stri
     </Warning>
   ))
 }
+
+type RunningVoucher = OpenVoucher & { start: Date; end: Date }
+
+/** The open vouchers that lose money together with the offer being made. */
+export function VoucherLosses({ vouchers, lossWith }: { vouchers: OpenVoucher[]; lossWith: (voucher: RunningVoucher) => BasketResult | null }) {
+  const losses = vouchers.flatMap((voucher) => {
+    const loss = lossWith({ ...voucher, start: new Date(voucher.startAt), end: new Date(voucher.endAt) })
+    return loss ? { name: voucher.name, ...loss } : []
+  })
+  return <StackedLosses losses={losses} />
+}
+
+/** The dates of an offer being made. One that is not picked yet stays empty. */
+export const offerDates = ({ startAt, endAt }: Draft, now: string) => ({
+  startAt: startAt === null ? resolveStart(null, new Date(now)).toISOString() : startAt,
+  endAt,
+})
 
 /** Adds one colour or pack to the offer. */
 export function AddOption({

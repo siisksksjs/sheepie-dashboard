@@ -7,8 +7,8 @@ import { fakeSupabase } from "./test-helpers"
 import { loadVouchers } from "./vouchers-query"
 
 const NOW = new Date("2026-12-17T03:00:00Z")
-const price = (item_id: number, current_price: number) =>
-  ({ item_id, model_id: 1, original_price: current_price, current_price, stock: 50, read_at: "2026-12-16T22:31:00Z" })
+const price = (item_id: number, current_price: number, model_id = 1, stock = 50) =>
+  ({ item_id, model_id, original_price: current_price, current_price, stock, read_at: "2026-12-16T22:31:00Z" })
 const voucher = (extra: Record<string, unknown> = {}) => ({
   id: "v1", name: "Add one more", code: "SHEEHEMAT", items: [{ itemId: 20, label: "Mask" }, { itemId: 30, label: "Plug" }], shown: "everyone", percent: null,
   amount: "15000", min_spend: "300000", quantity: 100, used: 4, start_at: "2026-12-13T03:00:00Z", end_at: "2026-12-31T16:59:00Z", state: "live",
@@ -61,23 +61,24 @@ describe("loadVouchers", () => {
   })
 
   it("compares the orders that spent enough with the same number of days before", async () => {
-    // It started on the 13th, so 13 to 16 December against 9 to 12 December.
+    // It started during the 13th, so 14 to 16 December against 10 to 12 December.
     const orders = [
       order("a", "2026-12-13", [["Lumi", 218_000], ["Calmi", 88_000]]),
       order("b", "2026-12-16", [["Lumi", 218_000]]),
       order("c", "2026-12-17", [["Lumi", 436_000]]),
-      order("d", "2026-12-09", [["Calmi", 88_000]]),
-      order("e", "2026-12-08", [["Calmi", 88_000]]),
+      order("d", "2026-12-10", [["Calmi", 88_000]]),
+      order("e", "2026-12-09", [["Calmi", 88_000]]),
+      order("g", "2026-12-14", [["Lumi", 218_000], ["Calmi", 88_000]]),
       order("f", "2026-12-14", [["Other", 900_000]]),
     ]
     const { vouchers, recent } = await load({ shopee_vouchers: [voucher()], orders })
-    expect(vouchers[0].reach).toEqual({ days: 4, during: { orders: 2, reached: 1 }, before: { orders: 1, reached: 0 } })
-    expect(recent).toHaveLength(5)
+    expect(vouchers[0].reach).toEqual({ days: 3, during: { orders: 2, reached: 1 }, before: { orders: 1, reached: 0 } })
+    expect(recent).toHaveLength(6)
     expect(recent[0]).toEqual([{ sku: "Lumi", amount: 218_000 }, { sku: "Calmi", amount: 88_000 }])
   })
 
   it.each([
-    ["it ran less than 3 days", { start_at: "2026-12-15T03:00:00Z" }],
+    ["it ran less than 3 whole days", { start_at: "2026-12-14T03:00:00Z" }],
     ["only some buyers could see it", { shown: "code" }],
     ["it never started", { state: "failed" }],
   ])("compares nothing when %s", async (_, change) => {
@@ -89,6 +90,20 @@ describe("loadVouchers", () => {
     expect(gifts).toEqual([{ name: "Free plug", itemIds: [20], minSpend: 400_000, giftCost: 12_000, startAt: "2026-12-25T00:00:00Z", endAt: "2026-12-26T00:00:00Z" }])
   })
 
+  it("counts whole days only", async () => {
+    const days = async (change: Record<string, unknown>) => (await load({ shopee_vouchers: [voucher(change)] })).vouchers[0].reach?.days
+    expect(await days({ start_at: "2026-12-12T17:00:00Z" })).toBe(4)
+    expect(await days({ start_at: "2026-12-05T17:00:00Z", end_at: "2026-12-12T16:59:00Z" })).toBe(7)
+    expect(await days({ start_at: "2026-12-05T17:00:00Z", end_at: "2026-12-12T10:00:00Z" })).toBe(6)
+  })
+
+  it("knows the checkout extras that can meet a voucher", async () => {
+    const { extras } = await load({ shopee_extras_offers: [gift(), gift({ id: "x1", name: "Add one", min_spend: null, extras: [{ itemId: 30, modelId: 1, label: "Plug", price: 70_000, normalPrice: 88_000, cost: 10_000 }] })] })
+    expect(extras).toEqual([
+      { name: "Add one", mainItemIds: [20], extras: [{ itemId: 30, label: "Plug", price: 70_000, cost: 10_000 }], startAt: "2026-12-25T00:00:00Z", endAt: "2026-12-26T00:00:00Z" },
+    ])
+  })
+
   it("suggests a voucher until one for these products is open", async () => {
     expect((await load()).suggestion).toEqual({ wholeShop: false, itemIds: [30, 20], percent: null, amount: 15_000, minSpend: 300_000 })
     expect((await load({ shopee_vouchers: [voucher({ items: null })] })).suggestion).toBeNull()
@@ -97,5 +112,15 @@ describe("loadVouchers", () => {
 
   it("knows which products belong to a listing", async () => {
     expect((await load()).skus).toEqual({ 20: ["Lumi"], 30: ["Calmi"] })
+  })
+
+  it("keeps counting a colour that sold out, and knows its price", async () => {
+    const map = (model_id: number, sku: string, item_id = 20) => ({ item_id, model_id, item_name: "Mask", sku, pack_size: "single" })
+    const { skus, soldOut } = await load({
+      shopee_listing_map: [map(1, "Lumi"), map(2, "Calmi"), map(1, "Calmi", 30)],
+      shopee_model_prices: [price(20, 218_000), price(20, 90_000, 2, 0), price(30, 88_000)],
+    })
+    expect(skus[20]).toEqual(["Lumi", "Calmi"])
+    expect(soldOut).toEqual([expect.objectContaining({ itemId: 20, label: "Plug", price: 90_000, cost: 10_000 })])
   })
 })

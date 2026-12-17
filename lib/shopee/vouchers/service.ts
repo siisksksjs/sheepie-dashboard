@@ -36,7 +36,10 @@ export type VoucherDeps = {
   now: () => Date
 }
 
-const failed = (error: string): ServiceResult => ({ success: false, error })
+/** A voucher that does not show up within this time was never made. */
+const LATE_MS = 10 * 60_000
+
+const failed = (error: string): { success: false; error: string } => ({ success: false, error })
 
 /** Checks a voucher again, saves it and puts it on Shopee. Each ID is sent once. */
 export async function approveVoucher(input: unknown, who: string, deps: VoucherDeps): Promise<ServiceResult> {
@@ -85,7 +88,7 @@ export async function approveVoucher(input: unknown, who: string, deps: VoucherD
     return { success: true, message: `${name} is on Shopee. It starts ${formatMoment(voucher.startAt)}.` }
   }
   await deps.store.log(id, who, `${result.state === "failed" ? "Not sent" : "Not clear if sent"}: ${result.message}`)
-  return failed(result.message ?? "The voucher was not sent.")
+  return { ...failed(result.message ?? "The voucher was not sent."), ...(result.state === "failed" ? { canResend: true } : {}) }
 }
 
 /** Takes a voucher off Shopee. Also cleans up one that may be half there. */
@@ -97,13 +100,18 @@ export async function stopSavedVoucher(id: unknown, who: string, deps: VoucherDe
   if (status !== "running" && status !== "scheduled" && status !== "unclear") return failed("This voucher is already over.")
   const client = await deps.connect()
   if (!client) return failed("The voucher is not stopped: there is no connection to Shopee right now. Stop it in Seller Centre.")
+  let found: boolean
   try {
-    await stopVoucher(
+    found = await stopVoucher(
       { voucherId: voucher.voucherId, name: voucher.name, start: new Date(voucher.startAt) },
       { client, now: deps.now, takenIds: async () => new Set(await deps.store.voucherIds()) }
     )
   } catch (error) {
     return failed(`The voucher is not stopped. ${explain(error, "voucher")} Try again, or stop it in Seller Centre.`)
+  }
+  const sure = new Date(Date.parse(voucher.createdAt) + LATE_MS)
+  if (!found && deps.now() < sure) {
+    return failed(`Shopee does not show this voucher, but it may still come. Press Stop again after ${formatMoment(sure.toISOString())}.`)
   }
   await deps.store.update(voucher.id, { state: "stopped", stoppedAt: deps.now().toISOString(), message: null })
   await deps.store.log(voucher.id, who, "Stopped")

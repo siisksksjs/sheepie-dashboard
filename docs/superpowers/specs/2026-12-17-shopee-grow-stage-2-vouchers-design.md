@@ -34,13 +34,15 @@ In 90 days, 443 of 611 Shopee orders were about the price of one earplug (Rp88.0
 - The loss check of gift deals moves to `lib/grow/baskets.ts` and takes a discount that depends on the spend. It looks at every mix of packs, kits and singles that reaches the lowest spend, with packaging. A loss before ads blocks the voucher; a loss on an ad order is a warning.
 - Every option of the chosen products needs a product and a cost.
 - A running gift deal with the same products in the same period is counted on top. If both together can lose money, that is a warning on the voucher form and on the gift form.
-- A checkout extra is not counted: it always comes with a main product, which earns more.
+- A running checkout extra is checked the same way: its lower price can help a buyer reach the lowest spend. That is a warning on both forms. (Assumes Shopee counts extras towards the lowest spend.)
+- Options that are sold out now are a warning too, because they can come back while the voucher runs.
 - The lowest spend is at most Rp20.000.000 and above the discount. For a percentage, the maximum is at least what the lowest spend gives.
 - The server checks everything again. Each ID is sent once. What Shopee saved is read back, and anything different is taken off again.
+- When Shopee's answer gets lost and the voucher does not show up, it is "Check in Shopee", not "Not sent": it can appear late and works at once. Stop only believes it was never made after 10 minutes. The form gets a new ID only when nothing is left on Shopee.
 
 ## Results
 
-Read every morning as a new daily part, `vouchers`: how often each one was used. The share of orders that reached the lowest spend comes from the dashboard's own orders, with the same number of days before as a comparison (only after 3 days, because shorter ones say little).
+Read every morning as a new daily part, `vouchers`: how often each one was used. The share of orders that reached the lowest spend comes from the dashboard's own orders, counting whole days, with the same number of days before as a comparison (only after 3 days, because shorter ones say little).
 
 ## Going live
 

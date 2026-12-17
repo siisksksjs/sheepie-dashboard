@@ -318,6 +318,6 @@ describe("vouchers", () => {
     const { error, data } = await run(part("vouchers"), { client, store })
     expect(data.voucherUse).toEqual([["v1", 5], ["v3", 7]])
     expect(error?.message).toBe("1 of 3 vouchers failed: not found")
-    expect(data.vouchersAskedSince).toEqual(new Date("2026-12-07T22:30:00Z"))
+    expect(data.vouchersAsked).toEqual([new Date("2026-12-07T22:30:00Z"), NOW])
   })
 })

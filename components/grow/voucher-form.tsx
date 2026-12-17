@@ -8,12 +8,12 @@ import { approveVoucherDraft } from "@/lib/actions/vouchers"
 import type { ExtrasCatalog } from "@/lib/grow/extras"
 import { parseRupiah } from "@/lib/grow/extras-form"
 import {
-  checkVoucher, countReach, discountText, stackedLoss, voucherOrder, voucherStart, type Shown, type VoucherDraft,
+  checkVoucher, countReach, discountText, restockLoss, stackedExtraLoss, stackedLoss, voucherOrder, voucherStart, type Shown, type VoucherDraft,
 } from "@/lib/grow/vouchers"
 import { firstVoucher, type VoucherStart } from "@/lib/grow/vouchers-form"
 import type { Vouchers } from "@/lib/grow/vouchers-query"
 import { formatCurrency } from "@/lib/utils"
-import { GrowSection } from "./data-note"
+import { GrowSection, Warning } from "./data-note"
 import {
   OfferDetails, OfferReview, ProductChecks, RupiahField, StackedLosses, useDraft, WorstOrderNote, type Soonest,
 } from "./offer-fields"
@@ -37,19 +37,22 @@ const SHOWN_TEXT: Record<Shown, { option: string; note: string; review: string }
   },
 }
 
-type Plans = Pick<Vouchers, "gifts" | "recent" | "skus">
+type Plans = Pick<Vouchers, "gifts" | "extras" | "soldOut" | "recent" | "skus">
 
 /** What the voucher does to the profit, and who gets it without buying more. */
-function VoucherCheck({ draft, catalog, gifts, recent, skus, now }: { draft: VoucherDraft; catalog: ExtrasCatalog; now: string } & Plans) {
+function VoucherCheck({
+  draft, catalog, gifts, extras, soldOut, recent, skus, now,
+}: { draft: VoucherDraft; catalog: ExtrasCatalog; now: string } & Plans) {
   const { wholeShop, itemIds, minSpend, amount, quantity } = draft
   const order = voucherOrder(draft, catalog)
   if (!order || amount === 0 || order.left < 0) return null
   const { orders, reached } = countReach(recent, wholeShop ? null : new Set(itemIds.flatMap((itemId) => skus[itemId] ?? [])), minSpend)
-  const period = { start: voucherStart(draft.startAt, new Date(now)), end: new Date(draft.endAt) }
-  const losses = gifts.flatMap((gift) => {
-    const loss = stackedLoss({ ...draft, ...period }, gift, catalog)
-    return loss ? { name: gift.name, ...loss } : []
-  })
+  const running = { ...draft, start: voucherStart(draft.startAt, new Date(now)), end: new Date(draft.endAt) }
+  const losses = [
+    ...gifts.map((gift) => ({ name: gift.name, loss: stackedLoss(running, gift, catalog) })),
+    ...extras.map((offer) => ({ name: offer.name, loss: stackedExtraLoss(running, offer, catalog) })),
+  ].flatMap(({ name, loss }) => (loss ? { name, ...loss } : []))
+  const restock = restockLoss(draft, soldOut, catalog)
   return (
     <div className="num space-y-2 text-[14px]">
       <WorstOrderNote order={order} what="voucher" />
@@ -65,6 +68,12 @@ function VoucherCheck({ draft, catalog, gifts, recent, skus, now }: { draft: Vou
         </p>
       )}
       <StackedLosses losses={losses} />
+      {restock && (
+        <Warning>
+          Something here is sold out now. If you add stock while the voucher runs, {restock.basket} loses about{" "}
+          {formatCurrency(-restock.left)}.
+        </Warning>
+      )}
     </div>
   )
 }
@@ -99,7 +108,7 @@ export function VoucherForm({
         </div>
       </GrowSection>
 
-      <GrowSection title="Discount" note="An order can have one voucher from your shop. A gift deal can come on top.">
+      <GrowSection title="Discount" note="An order can have one voucher from your shop. A gift or checkout extra can come on top.">
         <div className="space-y-5">
           <div className="grid gap-5 sm:grid-cols-2">
             <div className="grid content-start gap-2">

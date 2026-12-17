@@ -2,13 +2,16 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { addDays, jakartaDate } from "./dates"
-import { isOpen, offerStatus, wasSeen, type OfferState, type OfferStatus } from "./extras"
-import type { Extras } from "./extras-query"
+import { isOpen, offerStatus, wasSeen, type ExtraOption, type OfferState, type OfferStatus } from "./extras"
+import { toOption, type Extras } from "./extras-query"
 import { loadOrders, must, type DatedOrder } from "./load"
 import type { Offers } from "./offers-query"
-import { countReach, suggestVoucher, type OpenGift, type OpenVoucher, type Reach, type RecentOrder, type Shown, type VoucherDraft } from "./vouchers"
+import {
+  countReach, suggestVoucher, type OpenExtra, type OpenGift, type OpenVoucher, type Reach, type RecentOrder, type Shown, type VoucherDraft,
+} from "./vouchers"
 
 const DAY = 86_400_000
+const MINUTE = 60_000
 /** How far back the form looks for orders that already spend enough. */
 export const RECENT_DAYS = 90
 /** Fewer days say little about what buyers do. */
@@ -33,6 +36,10 @@ export type Vouchers = {
   open: OpenVoucher[]
   /** Gift deals that can meet a voucher in one order. */
   gifts: OpenGift[]
+  /** Checkout extras that can be in the same order. */
+  extras: OpenExtra[]
+  /** Options without stock now. */
+  soldOut: ExtraOption[]
   suggestion: ReturnType<typeof suggestVoucher>
   /** The orders of the last 90 days. */
   recent: RecentOrder[]
@@ -63,15 +70,17 @@ type Period = { from: string; to: string }
 
 const toRecent = (order: DatedOrder): RecentOrder => order.lines.map(({ sku, sellingPrice, quantity }) => ({ sku, amount: sellingPrice * quantity }))
 
-/** The complete days a voucher ran, and as many just before. Null when it ran too short or only for some buyers. */
+/** The whole days a voucher ran, and as many just before it started. Null when it ran too short or only for some buyers. */
 function reachPeriods(voucher: SavedVoucher, yesterday: string): { days: number; during: Period; before: Period } | null {
   if (voucher.shown !== "everyone" || !wasSeen(voucher)) return null
-  const from = jakartaDate(new Date(voucher.startAt))
-  const end = jakartaDate(new Date(voucher.stoppedAt ?? voucher.endAt))
-  const to = end < yesterday ? end : yesterday
+  const started = jakartaDate(new Date(voucher.startAt))
+  const from = jakartaDate(new Date(Date.parse(voucher.startAt) - 1)) < started ? started : addDays(started, 1)
+  // An end at 23:59 still makes a whole day.
+  const lastDay = addDays(jakartaDate(new Date(Date.parse(voucher.stoppedAt ?? voucher.endAt) + MINUTE)), -1)
+  const to = lastDay < yesterday ? lastDay : yesterday
   const days = (Date.parse(to) - Date.parse(from)) / DAY + 1
   if (days < MIN_REACH_DAYS) return null
-  return { days, during: { from, to }, before: { from: addDays(from, -days), to: addDays(from, -1) } }
+  return { days, during: { from, to }, before: { from: addDays(started, -days), to: addDays(started, -1) } }
 }
 
 async function loadSaved(supabase: SupabaseClient, now: Date): Promise<SavedVoucher[]> {
@@ -107,8 +116,13 @@ async function loadSaved(supabase: SupabaseClient, now: Date): Promise<SavedVouc
 }
 
 /** Everything about vouchers, for the list and the form. */
-export async function loadVouchers(supabase: SupabaseClient, now: Date, { models }: Offers, { catalog, offers }: Extras): Promise<Vouchers> {
-  const saved = await loadSaved(supabase, now)
+export async function loadVouchers(supabase: SupabaseClient, now: Date, { soldOut, stockBySku }: Offers, { catalog, offers }: Extras): Promise<Vouchers> {
+  const [saved, mapRows] = await Promise.all([
+    loadSaved(supabase, now),
+    fetchAllRows<{ item_id: number; sku: string | null }>(() =>
+      supabase.from("shopee_listing_map").select("item_id, sku").order("item_id").order("model_id")
+    ).then(must),
+  ])
   const yesterday = addDays(jakartaDate(now), -1)
   const recentFrom = addDays(yesterday, 1 - RECENT_DAYS)
   const periods = saved.map((voucher) => reachPeriods(voucher, yesterday))
@@ -116,7 +130,7 @@ export async function loadVouchers(supabase: SupabaseClient, now: Date, { models
   const orders = await loadOrders(supabase, ordersFrom, yesterday, new Map())
 
   const skus: Record<number, string[]> = {}
-  for (const { itemId, sku } of models) skus[itemId] = [...new Set([...(skus[itemId] ?? []), sku])]
+  for (const { item_id, sku } of mapRows) if (sku) skus[item_id] = [...new Set([...(skus[item_id] ?? []), sku])]
   const between = ({ from, to }: Period) => orders.filter((order) => order.date >= from && order.date <= to).map(toRecent)
 
   const open = saved
@@ -124,6 +138,7 @@ export async function loadVouchers(supabase: SupabaseClient, now: Date, { models
     .map(({ name, items, percent, amount, minSpend, startAt, endAt }) => ({
       name, percent, amount, minSpend, startAt, endAt, wholeShop: items === null, itemIds: (items ?? []).map((item) => item.itemId),
     }))
+  const openOffers = offers.filter((offer) => isOpen(offer.status))
   const suggestion = suggestVoucher(catalog)
   const isBusy = open.some((voucher) => voucher.wholeShop || voucher.itemIds.some((itemId) => suggestion?.itemIds.includes(itemId)))
 
@@ -136,8 +151,18 @@ export async function loadVouchers(supabase: SupabaseClient, now: Date, { models
       return { ...voucher, reach: { days: period.days, during: count(period.during), before: count(period.before) } }
     }),
     open,
-    gifts: offers
-      .filter((offer) => offer.minSpend !== null && isOpen(offer.status))
+    soldOut: soldOut.map((model) => toOption(model, "", stockBySku)),
+    extras: openOffers
+      .filter((offer) => offer.minSpend === null)
+      .map((offer) => ({
+        name: offer.name,
+        mainItemIds: offer.mainItems.map((item) => item.itemId),
+        extras: offer.extras.map(({ itemId, label, price, cost }) => ({ itemId, label, price, cost })),
+        startAt: offer.startAt,
+        endAt: offer.endAt,
+      })),
+    gifts: openOffers
+      .filter((offer) => offer.minSpend !== null)
       .map((offer) => ({
         name: offer.name,
         itemIds: offer.mainItems.map((item) => item.itemId),

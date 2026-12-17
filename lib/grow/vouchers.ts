@@ -1,6 +1,6 @@
 import { formatCurrency } from "@/lib/utils"
-import { MAX_SPEND, unknownProfit, worstOrder, type BasketResult, type WorstOrder } from "./baskets"
-import { isDraftId, isId, isTime, type ExtrasCatalog } from "./extras"
+import { MAX_SPEND, unknownProfit, worstOrder, type BasketResult, type Good, type Needed, type WorstOrder } from "./baskets"
+import { isDraftId, isId, isTime, type ExtraOption, type ExtrasCatalog } from "./extras"
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -42,6 +42,15 @@ type Discount = Pick<VoucherDraft, "percent" | "amount">
 type Terms = Discount & Pick<VoucherDraft, "wholeShop" | "itemIds" | "minSpend">
 /** A gift deal that can meet a voucher in one order. */
 export type OpenGift = { name: string; itemIds: number[]; minSpend: number; giftCost: number; startAt: string; endAt: string }
+/** Checkout extras that a buyer can add to an order with a voucher. */
+export type OpenExtra = {
+  name: string
+  mainItemIds: number[]
+  extras: { itemId: number; label: string; price: number; cost: number }[]
+  startAt: string
+  endAt: string
+}
+type Running = Terms & { start: Date; end: Date }
 export type OpenVoucher = Terms & { name: string; startAt: string; endAt: string }
 
 /** What the form sent, or null when it is not a voucher at all. */
@@ -85,33 +94,59 @@ export function discountText({ percent, amount }: Discount): string {
 const goodsOf = ({ wholeShop, itemIds }: Pick<Terms, "wholeShop" | "itemIds">, catalog: ExtrasCatalog) =>
   wholeShop ? catalog.options : catalog.options.filter((option) => itemIds.includes(option.itemId))
 
-/** The order with the voucher that earns the least. Null when a cost is unknown or something is not filled in. */
-export function voucherOrder(terms: Terms, catalog: ExtrasCatalog, gift = 0, minSpend = terms.minSpend): WorstOrder | null {
-  return worstOrder(
-    {
-      goods: goodsOf(terms, catalog),
-      minSpend,
-      gift,
-      discount: (spend) => discountAt(terms, spend),
-      growsUntil: terms.percent ? (terms.amount * 100) / terms.percent : 0,
-    },
-    catalog
-  )
+/** The worst order of these goods with the voucher. */
+function worstWith(
+  terms: Discount,
+  order: { goods: Good[]; minSpend: number; gift?: number; needed?: Needed[] },
+  catalog: ExtrasCatalog
+): WorstOrder | null {
+  const growsUntil = terms.percent ? (terms.amount * 100) / terms.percent : 0
+  return worstOrder({ ...order, discount: (spend) => discountAt(terms, spend), growsUntil }, catalog)
 }
 
+/** The order with the voucher that earns the least. Null when a cost is unknown or something is not filled in. */
+export const voucherOrder = (terms: Terms, catalog: ExtrasCatalog): WorstOrder | null =>
+  worstWith(terms, { goods: goodsOf(terms, catalog), minSpend: terms.minSpend }, catalog)
+
+const onlyLoss = (order: WorstOrder | null): BasketResult | null =>
+  order && order.left < 0 ? { basket: order.basket, left: order.left } : null
+
+/** Dates that are not picked yet overlap with everything. */
+const isApart = ({ start, end }: Running, other: { startAt: string; endAt: string }) =>
+  Date.parse(other.startAt) >= end.getTime() || Date.parse(other.endAt) <= start.getTime()
+const covers = ({ wholeShop, itemIds }: Terms, itemId: number) => wholeShop || itemIds.includes(itemId)
+
 /** The loss on an order that uses the voucher and gets the gift too, or null when there is none. */
-export function stackedLoss(
-  voucher: Terms & { start: Date; end: Date },
-  gift: OpenGift,
-  catalog: ExtrasCatalog
-): BasketResult | null {
-  if (Date.parse(gift.startAt) >= voucher.end.getTime() || Date.parse(gift.endAt) <= voucher.start.getTime()) return null
-  const covers = (itemId: number) => voucher.wholeShop || voucher.itemIds.includes(itemId)
+export function stackedLoss(voucher: Running, gift: OpenGift, catalog: ExtrasCatalog): BasketResult | null {
+  if (isApart(voucher, gift)) return null
   // Without shared products, each pays for itself.
-  if (!gift.itemIds.some(covers)) return null
-  const minSpend = gift.itemIds.every(covers) ? Math.max(voucher.minSpend, gift.minSpend) : voucher.minSpend
-  const order = voucherOrder(voucher, catalog, gift.giftCost, minSpend)
-  return order && order.left < 0 ? { basket: order.basket, left: order.left } : null
+  if (!gift.itemIds.some((itemId) => covers(voucher, itemId))) return null
+  const isInside = gift.itemIds.every((itemId) => covers(voucher, itemId))
+  // Spending enough for the gift is then enough for the voucher, and anything added only earns more.
+  const giftDecides = isInside && voucher.percent === null && gift.minSpend >= voucher.minSpend
+  const goods = giftDecides ? catalog.options.filter((option) => gift.itemIds.includes(option.itemId)) : goodsOf(voucher, catalog)
+  const minSpend = isInside ? Math.max(voucher.minSpend, gift.minSpend) : voucher.minSpend
+  return onlyLoss(worstWith(voucher, { goods, minSpend, gift: gift.giftCost }, catalog))
+}
+
+/** The loss on an order where a cheaper extra helps to reach the lowest spend, or null when there is none. */
+export function stackedExtraLoss(voucher: Running, offer: OpenExtra, catalog: ExtrasCatalog): BasketResult | null {
+  if (isApart(voucher, offer)) return null
+  const extras = offer.extras
+    .filter((extra) => extra.price > 0 && covers(voucher, extra.itemId))
+    .map(({ label, price, cost }) => ({ label: `${label} as an extra`, price, cost, withAds: null }))
+  if (extras.length === 0) return null
+  const needed = catalog.options
+    .filter((option) => offer.mainItemIds.includes(option.itemId) && option.cost !== null)
+    .map((option) => ({ good: option, counts: covers(voucher, option.itemId) }))
+  return onlyLoss(worstWith(voucher, { goods: [...goodsOf(voucher, catalog), ...extras], minSpend: voucher.minSpend, needed }, catalog))
+}
+
+/** The loss when an option that is sold out now comes back while the voucher runs, or null when there is none. */
+export function restockLoss(terms: Terms, soldOut: ExtraOption[], catalog: ExtrasCatalog): BasketResult | null {
+  const back = soldOut.filter((option) => option.cost !== null && covers(terms, option.itemId))
+  if (back.length === 0) return null
+  return onlyLoss(worstWith(terms, { goods: [...goodsOf(terms, catalog), ...back], minSpend: terms.minSpend }, catalog))
 }
 
 function checkTerms(draft: VoucherDraft, catalog: ExtrasCatalog): string[] {
@@ -122,6 +157,7 @@ function checkTerms(draft: VoucherDraft, catalog: ExtrasCatalog): string[] {
     return [`The percentage must be 1 to ${MAX_PERCENT}, without decimals.`]
   }
   if (!isAmount) return ["Enter the maximum discount, in whole rupiah."]
+  if (amount > MAX_SPEND) return [`The maximum discount cannot be more than ${formatCurrency(MAX_SPEND)}.`]
   if (!Number.isSafeInteger(minSpend) || minSpend < 1) return ["Enter the lowest spend, in whole rupiah."]
   if (minSpend > MAX_SPEND) return [`The lowest spend cannot be more than ${formatCurrency(MAX_SPEND)}.`]
   if (percent === null && minSpend <= amount) return ["The lowest spend must be above the discount."]

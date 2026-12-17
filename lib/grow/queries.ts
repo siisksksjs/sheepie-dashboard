@@ -321,10 +321,6 @@ export async function getOffersTab(
   }
 }
 
-export async function getExtras(now: Date): Promise<Extras> {
-  return loadExtras(await createClient(), now)
-}
-
 export type ListingKeyword = KeywordChange & { inTitle: boolean }
 export type ListingView = {
   itemId: number

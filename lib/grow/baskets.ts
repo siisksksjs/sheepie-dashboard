@@ -13,6 +13,9 @@ export type WorstOrder = BasketResult & {
   withAd: BasketResult | null
 }
 
+/** A product that must be in the order. `counts` says whether the voucher is also for it. */
+export type Needed = { good: Good; counts: boolean }
+
 function commonStep(prices: number[]): number {
   const divide = (a: number, b: number): number => (b === 0 ? a : divide(b, a % b))
   return Math.max(MIN_MONEY_STEP, prices.reduce(divide))
@@ -22,30 +25,37 @@ function commonStep(prices: number[]): number {
  * The order of at least `minSpend` that earns the least, also as a mix of
  * products. Null when a cost is unknown. `gift` is what a free product costs.
  * `discount` is what a voucher takes off, and `growsUntil` the spend from
- * which it stays the same.
+ * which it stays the same. With `needed`, the order has at least one of those.
+ * Exact while every product earns money by itself. One that does not loses more
+ * with every piece, voucher or not; the offer check warns about such prices.
  */
 export function worstOrder(
-  { goods, minSpend, gift = 0, discount = () => 0, growsUntil = 0 }: {
+  { goods, minSpend, gift = 0, discount = () => 0, growsUntil = 0, needed }: {
     goods: Good[]
     minSpend: number
     gift?: number
     discount?: (spend: number) => number
     growsUntil?: number
+    needed?: Needed[]
   },
   { feeRate, packagingCost }: Pick<ExtrasCatalog, "feeRate" | "packagingCost">
 ): WorstOrder | null {
   if (!(minSpend > 0 && minSpend <= MAX_SPEND) || goods.length === 0) return null
-  if (goods.some((good) => good.cost === null || good.price <= 0)) return null
+  if (needed?.length === 0) return null
+  const all = [...goods, ...(needed ?? []).map(({ good }) => good)]
+  if (all.some((good) => good.cost === null || good.price <= 0)) return null
 
   const keep = 1 - feeRate
-  const step = commonStep(goods.map((good) => good.price))
-  const sizes = goods.map((good) => Math.ceil(good.price / step))
-  const earns = goods.map((good) => good.price * keep - good.cost!)
+  const step = commonStep(all.map((good) => good.price))
+  const sizeOf = (good: Good) => Math.ceil(good.price / step)
+  const earnOf = (good: Good) => good.price * keep - good.cost!
+  const sizes = goods.map(sizeOf)
+  const earns = goods.map(earnOf)
   const adCosts = goods.map(({ withAds, cost }) => (withAds === null ? null : Math.max(0, withAds * keep - cost! - packagingCost)))
 
   // least[n] is the least that products worth exactly n steps can earn, and last[n] one of those products.
   const goal = Math.ceil(minSpend / step)
-  const top = Math.max(goal, Math.ceil(Math.min(growsUntil, MAX_SPEND) / step)) + Math.max(...sizes)
+  const top = Math.max(goal, Math.ceil(Math.min(growsUntil, MAX_SPEND) / step)) + Math.max(...all.map(sizeOf))
   const least = new Float64Array(top + 1).fill(Infinity)
   const last = new Int32Array(top + 1)
   least[0] = 0
@@ -60,35 +70,36 @@ export function worstOrder(
     }
   }
 
-  /** `first` is the product an ad brought, or null. */
-  const describe = (n: number, first: number | null, left: number): BasketResult => {
-    const units = new Map<number, number>(first === null ? [] : [[first, 1]])
-    for (let rest = first === null ? n : n - sizes[first]; rest > 0; rest -= sizes[last[rest]]) {
-      units.set(last[rest], (units.get(last[rest]) ?? 0) + 1)
+  type Start = { good: Good; size: number; earns: number }
+  const nothing: Start[] = [{ good: { label: "", price: 0, cost: 0, withAds: null }, size: 0, earns: 0 }]
+  const starts = needed?.map(({ good, counts }) => ({ good, size: counts ? sizeOf(good) : 0, earns: earnOf(good) })) ?? nothing
+  const adStarts = goods.flatMap((good, i) => (adCosts[i] === null ? [] : [{ good, size: sizes[i], earns: earns[i] - adCosts[i]! }]))
+
+  /** The worst order that begins with one of `from`. */
+  const find = (from: Start[]): BasketResult | null => {
+    let worst: { n: number; start: Start; left: number } | null = null
+    for (let n = goal; n <= top; n++) {
+      const costs = discount(n * step) * keep + gift + packagingCost
+      for (const start of from) {
+        if (n < start.size) continue
+        const left = start.earns + least[n - start.size] - costs
+        if (left < (worst?.left ?? Infinity)) worst = { n, start, left }
+      }
     }
+    if (!worst) return null
+    const units = new Map<string, { count: number; price: number }>()
+    const add = ({ label, price }: Good) => units.set(label, { count: (units.get(label)?.count ?? 0) + 1, price })
+    if (worst.start.good.price > 0) add(worst.start.good)
+    for (let rest = worst.n - worst.start.size; rest > 0; rest -= sizes[last[rest]]) add(goods[last[rest]])
     const basket = [...units]
-      .sort(([a], [b]) => sizes[b] - sizes[a])
-      .map(([good, count]) => `${count} x ${goods[good].label}`)
+      .sort(([, a], [, b]) => b.price - a.price)
+      .map(([label, { count }]) => `${count} x ${label}`)
       .join(" and ")
-    return { basket, left: Math.round(left) }
+    return { basket, left: Math.round(worst.left) }
   }
 
-  let worst = { n: 0, left: Infinity }
-  let worstAd = { n: 0, first: 0, left: Infinity }
-  for (let n = goal; n <= top; n++) {
-    const costs = discount(n * step) * keep + gift + packagingCost
-    if (least[n] - costs < worst.left) worst = { n, left: least[n] - costs }
-    for (let i = 0; i < goods.length; i++) {
-      const adCost = adCosts[i]
-      if (adCost === null || n < sizes[i]) continue
-      const left = earns[i] - adCost + least[n - sizes[i]] - costs
-      if (left < worstAd.left) worstAd = { n, first: i, left }
-    }
-  }
-  return {
-    ...describe(worst.n, null, worst.left),
-    withAd: worstAd.left === Infinity ? null : describe(worstAd.n, worstAd.first, worstAd.left),
-  }
+  const worst = find(starts)
+  return worst && { ...worst, withAd: find(adStarts) }
 }
 
 /** Why the profit of these products cannot be worked out, or null when it can. `itemIds` null is the whole shop. */

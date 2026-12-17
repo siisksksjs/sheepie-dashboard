@@ -27,6 +27,8 @@ export default async function NewVoucherPage({ searchParams }: { searchParams: P
       <VoucherForm
         catalog={extras.catalog}
         gifts={vouchers.gifts}
+        extras={vouchers.extras}
+        soldOut={vouchers.soldOut}
         recent={vouchers.recent}
         skus={vouchers.skus}
         start={voucherFrom(from, vouchers.suggestion, vouchers.vouchers)}

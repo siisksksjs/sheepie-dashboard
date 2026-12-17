@@ -38,8 +38,8 @@ export interface InsightsStore {
   offerWindows(): Promise<OfferWindow[]>
   shopeeOrdersSince(since: Date): Promise<{ id: string; orderSn: string; createdAt: Date }[]>
   saveExtrasSales(rows: ExtrasSale[]): Promise<void>
-  /** Vouchers on Shopee that were still running at `since` or later. */
-  vouchersSince(since: Date): Promise<{ id: string; voucherId: number }[]>
+  /** Vouchers that ran at some time in this period. */
+  vouchersBetween(from: Date, to: Date): Promise<{ id: string; voucherId: number }[]>
   saveVoucherUse(id: string, used: number): Promise<void>
   /** Listings that were live at the latest reading. */
   liveListingIds(): Promise<number[]>
@@ -258,15 +258,18 @@ export function createInsightsStore(supabase: SupabaseClient): InsightsStore {
         "order_id,offer_id,item_id,model_id,is_extra"
       ),
 
-    async vouchersSince(since) {
+    async vouchersBetween(from, to) {
       const { data, error } = await supabase
         .from("shopee_vouchers")
-        .select("id, voucher_id")
+        .select("id, voucher_id, start_at, stopped_at")
         .not("voucher_id", "is", null)
-        .gte("end_at", since.toISOString())
+        .gte("end_at", from.toISOString())
+        .lte("start_at", to.toISOString())
         .order("created_at")
-      if (error) fail("vouchersSince", error)
-      return (data ?? []).map((row) => ({ id: row.id as string, voucherId: Number(row.voucher_id) }))
+      if (error) fail("vouchersBetween", error)
+      // One that was stopped before its start is deleted at Shopee.
+      const ran = (data ?? []).filter((row) => row.stopped_at === null || Date.parse(row.stopped_at) > Date.parse(row.start_at))
+      return ran.map((row) => ({ id: row.id as string, voucherId: Number(row.voucher_id) }))
     },
 
     async saveVoucherUse(id, used) {

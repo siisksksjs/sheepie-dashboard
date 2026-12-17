@@ -17,6 +17,8 @@ export type Offers = {
   settings: GrowSettings
   /** Every linked option on sale. */
   models: OfferModel[]
+  /** Linked options without stock. They come back when someone adds stock. */
+  soldOut: OfferModel[]
   stockBySku: ReadonlyMap<string, number>
   /** Each product and pack on sale, at its lowest price when several listings sell it. */
   prices: OfferPrice[]
@@ -125,8 +127,9 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
     (newest, { read_at }) => (newest === null || Date.parse(read_at) > Date.parse(newest) ? read_at : newest),
     null
   )
-  const onSale = priceRows.filter((row) => row.read_at === readAt && Number(row.stock) > 0)
-  const models = onSale.flatMap((row): OfferModel[] => {
+  const latest = priceRows.filter((row) => row.read_at === readAt)
+  const onSale = latest.filter((row) => Number(row.stock) > 0)
+  const toModel = (row: ShopeeModelPriceRow): OfferModel[] => {
     const itemId = Number(row.item_id)
     const modelId = Number(row.model_id)
     const { sku, pack_size } = linked.get(`${itemId}:${modelId}`) ?? { sku: null, pack_size: null }
@@ -153,12 +156,14 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
         safe: safePrices(cost, adCost(itemId), settings),
       },
     ]
-  })
+  }
+  const models = onSale.flatMap(toModel)
 
   const stockBySku = new Map(stockRows.map((row) => [row.sku, Number(row.current_stock)]))
   return {
     settings,
     models,
+    soldOut: latest.filter((row) => Number(row.stock) <= 0).flatMap(toModel),
     stockBySku,
     prices: toPriceList(models, bundleSkus),
     warnings: checkOffers({

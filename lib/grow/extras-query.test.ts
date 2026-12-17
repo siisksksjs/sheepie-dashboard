@@ -69,6 +69,11 @@ describe("loadExtras", () => {
     expect(catalog.packagingCost).toBe(0)
   })
 
+  it("also lists a listing that no product is linked to, so nothing can pass it by", async () => {
+    const { catalog } = await load({ shopee_model_prices: [price(10, 1, 838_000), price(99, 1, 400_000)] })
+    expect(catalog.listings[1]).toEqual({ itemId: 99, label: "Listing 99", price: null, hasUnlinked: true })
+  })
+
   it("suggests a gift only while its products are free", async () => {
     expect((await load()).giftSuggestion).toEqual({ mainItemIds: [10], extras: [{ itemId: 20, modelId: 2, price: 0 }], minSpend: 800_000 })
     expect((await load({ shopee_extras_offers: [offer()] })).giftSuggestion).toBeNull()

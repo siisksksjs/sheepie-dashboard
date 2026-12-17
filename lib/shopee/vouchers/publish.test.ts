@@ -99,6 +99,11 @@ describe("publishVoucher", () => {
     expect(taken.vouchers.has(5)).toBe(true)
   })
 
+  it("is unclear when the answer got lost and Shopee does not show it yet", async () => {
+    const fake = shopee({ before: { create: timeout() } })
+    expect((await send(fake)).result).toMatchObject({ state: "unclear", voucherId: null, message: expect.stringMatching(/may still be on Shopee/) })
+  })
+
   it("is unclear when it may still be there", async () => {
     const fake = shopee({ before: { read: timeout(), remove: timeout(), end: timeout() } })
     expect((await send(fake)).result).toMatchObject({ state: "unclear", voucherId: 5, message: expect.stringMatching(/may still be on Shopee/) })
@@ -121,9 +126,9 @@ describe("stopVoucher", () => {
 
   it("finds one without an ID, and is fine when there is none", async () => {
     const fake = shopee({ existing: [[5, terms]] })
-    await stop(fake, null)
+    expect(await stop(fake, null)).toBe(true)
     expect(fake.vouchers.size).toBe(0)
-    await stop(shopee(), null)
+    expect(await stop(shopee(), null)).toBe(false)
   })
 
   it("is fine when someone ended it already, and fails when it is still there", async () => {

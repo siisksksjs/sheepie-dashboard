@@ -16,9 +16,12 @@ const SHOWN_TEXT: Record<Shown, string> = { everyone: "everyone sees it", code: 
 
 const share = ({ orders, reached }: { orders: number; reached: number }) => (orders === 0 ? "no orders" : `${formatPercent(reached / orders)} of ${orders} orders`)
 
-function Result({ voucher }: { voucher: SavedVoucher }) {
+function Result({ voucher, countedAt }: { voucher: SavedVoucher; countedAt: string | null }) {
   const { used, quantity, amount, minSpend, reach } = voucher
   if (!wasSeen(voucher)) return null
+  if (countedAt === null || Date.parse(countedAt) < Date.parse(voucher.startAt)) {
+    return <p className="text-[13.5px] text-muted-foreground">Uses are not counted yet. The first count is the next morning.</p>
+  }
   return (
     <div className="num space-y-1 text-[14px]">
       <p>
@@ -27,7 +30,7 @@ function Result({ voucher }: { voucher: SavedVoucher }) {
       </p>
       {reach && (
         <p>
-          Orders from {formatCurrency(minSpend)}: <strong>{share(reach.during)}</strong> in these {reach.days} days,{" "}
+          Orders from {formatCurrency(minSpend)}: <strong>{share(reach.during)}</strong> in {reach.days} whole days,{" "}
           {share(reach.before)} in the {reach.days} days before
         </p>
       )}
@@ -35,7 +38,7 @@ function Result({ voucher }: { voucher: SavedVoucher }) {
   )
 }
 
-function Voucher({ voucher }: { voucher: SavedVoucher }) {
+function Voucher({ voucher, countedAt }: { voucher: SavedVoucher; countedAt: string | null }) {
   const { id, name, code, items, shown, minSpend, status, message, log } = voucher
   return (
     <li className="space-y-3 py-5 first:pt-0 last:pb-0">
@@ -65,7 +68,7 @@ function Voucher({ voucher }: { voucher: SavedVoucher }) {
         <Warning>{message ?? "Sending was cut off."} Press Stop voucher to clean it up, or look in Seller Centre.</Warning>
       )}
       {status === "failed" && message && <Warning>{message}</Warning>}
-      <Result voucher={voucher} />
+      <Result voucher={voucher} countedAt={countedAt} />
       <History log={log} />
     </li>
   )
@@ -109,7 +112,7 @@ export function VouchersSection({ vouchers, suggestion, catalog, freshness }: Vo
         <>
           <ul className="divide-y divide-primary/[0.08]">
             {vouchers.map((voucher) => (
-              <Voucher key={voucher.id} voucher={voucher} />
+              <Voucher key={voucher.id} voucher={voucher} countedAt={freshness.lastOk} />
             ))}
           </ul>
           {vouchers.some(wasSeen) && (

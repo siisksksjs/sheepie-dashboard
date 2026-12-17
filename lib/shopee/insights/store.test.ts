@@ -42,6 +42,21 @@ describe("offer windows", () => {
   })
 })
 
+describe("vouchers to count", () => {
+  it("leaves out one that was stopped before it started, because Shopee deleted it", async () => {
+    const row = { id: "a", voucher_id: "5", start_at: "2026-12-10T00:00:00Z", stopped_at: null as string | null }
+    const data = [row, { ...row, id: "b", stopped_at: "2026-12-09T00:00:00Z" }, { ...row, id: "c", stopped_at: "2026-12-11T00:00:00Z" }]
+    const asked: string[][] = []
+    const query = {
+      select: () => query, not: () => query, order: async () => ({ data, error: null }),
+      gte: (...args: string[]) => (asked.push(["gte", ...args]), query), lte: (...args: string[]) => (asked.push(["lte", ...args]), query),
+    }
+    const supabase = { from: () => query } as unknown as SupabaseClient
+    expect(await createInsightsStore(supabase).vouchersBetween(new Date("2026-12-01T00:00:00Z"), READ_AT)).toEqual([{ id: "a", voucherId: 5 }, { id: "c", voucherId: 5 }])
+    expect(asked).toEqual([["gte", "end_at", "2026-12-01T00:00:00.000Z"], ["lte", "start_at", READ_AT.toISOString()]])
+  })
+})
+
 describe("the latest reading of prices and discounts", () => {
   const read_at = "2026-12-15T22:31:00.000Z"
 
