@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { Discount, ModelPrice } from "@/lib/shopee/insights/client"
-import { basePrice, DEFAULT_FLASH, planItems, slotsToBook, stalePrices, type FlashItem, type Slot } from "./flash-sales"
+import { basePrice, DEFAULT_FLASH, noLongerIn, planItems, slotsToBook, stalePrices, type FlashItem, type Slot } from "./flash-sales"
 import type { OfferModel } from "./offers"
 
 const plain = (text: string | null) => text?.replace(/ /g, " ") ?? null
@@ -123,15 +123,20 @@ describe("slotsToBook", () => {
   })
 })
 
-describe("stalePrices", () => {
+describe("stalePrices and noLongerIn", () => {
   const item = (extra: Partial<FlashItem> = {}): FlashItem => ({
     itemId: 40426532493, modelId: EARPLUG, label: "Earplug", basePrice: 88_000, flashPrice: 87_900, stock: 1, result: "on", reason: null, left: null, ...extra,
   })
   it("finds an option whose price without the flash sale changed", () => {
     expect(stalePrices([item()], [item({ basePrice: 79_000, flashPrice: 78_900 })])).toEqual([item()])
   })
-  it("finds an option that may no longer go in", () => {
-    expect(stalePrices([item()], [item({ result: "left_out", reason: "No stock on Shopee." })])).toEqual([item()])
+  it("does not count an option that may no longer go in as a price change", () => {
+    expect(stalePrices([item()], [item({ result: "left_out", reason: "No stock on Shopee." })])).toEqual([])
+  })
+  it("finds an option that may no longer go in, with the reason", () => {
+    expect(noLongerIn([item()], [item({ result: "left_out", reason: "No stock on Shopee." })])).toEqual([{ item: item(), reason: "No stock on Shopee." }])
+    expect(noLongerIn([item()], [])).toEqual([{ item: item(), reason: "It was taken out of daily flash sales." }])
+    expect(noLongerIn([item()], [item({ basePrice: 79_000, flashPrice: 78_900 })])).toEqual([])
   })
   it("leaves unchanged options and those that are not on", () => {
     expect(stalePrices([item()], [item()])).toEqual([])

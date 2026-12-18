@@ -97,11 +97,22 @@ export function slotsToBook(slots: Slot[], known: { timeslotId: number; state: s
   return slots.filter((slot) => !taken.has(slot.timeslotId) && slot.start.getTime() > from && slot.start.getTime() <= to)
 }
 
-/** Options that are on but whose price without the flash sale changed, or that may no longer go in. */
+/** Options that are on and may still go in, but at another flash price. */
 export function stalePrices(items: FlashItem[], fresh: FlashItem[]): FlashItem[] {
   return items.filter((item) => {
-    if (item.result !== "on") return false
     const now = fresh.find((row) => row.modelId === item.modelId)
-    return !now || now.result !== "on" || now.flashPrice !== item.flashPrice
+    return item.result === "on" && now?.result === "on" && now.flashPrice !== item.flashPrice
   })
 }
+
+/** Options that are on but may no longer go in, with the reason. */
+export function noLongerIn(items: FlashItem[], fresh: FlashItem[]): { item: FlashItem; reason: string }[] {
+  return items.flatMap((item) => {
+    if (item.result !== "on") return []
+    const now = fresh.find((row) => row.modelId === item.modelId)
+    if (now?.result === "on") return []
+    return [{ item, reason: now?.reason ?? TAKEN_OUT }]
+  })
+}
+
+export const TAKEN_OUT = "It was taken out of daily flash sales."

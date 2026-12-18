@@ -1,9 +1,10 @@
-import { HORIZON_MS, LEAD_MS, planItems, slotsToBook, stalePrices, type FlashItem, type Slot } from "@/lib/grow/flash-sales"
+import { HORIZON_MS, LEAD_MS, noLongerIn, planItems, slotsToBook, stalePrices, type FlashItem, type Slot } from "@/lib/grow/flash-sales"
 import type { OfferModel } from "@/lib/grow/offers"
 import type { Discount, ModelPrice } from "../insights/client"
 import { explain, isRefusal, logProblem } from "../problems"
 import type { FlashClient } from "./client"
 import type { FlashStore, RunStatus, SavedSession } from "./store"
+import { stillOn, takeOff } from "./take-off"
 
 /** Clicks, reminders and pieces sold are kept this long. */
 const RESULTS_MS = 14 * 86_400_000
@@ -16,6 +17,9 @@ const NOT_SAVED = "Shopee did not save it."
 const LOST = "The answer from Shopee was lost, so the slot is booked again."
 const LOST_TOO_LATE = "The answer from Shopee was lost and the slot started without products."
 const GONE = "It was deleted on Shopee."
+export const SELLER_CENTRE = "A flash sale made in Seller Centre is in this slot."
+/** Slots are asked for from a little after the moment of asking: Shopee only lists slots still to come. */
+const ASK_AHEAD_MS = 60_000
 
 export type FlashShop = {
   flash: FlashClient
@@ -49,9 +53,19 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
     await store.runFinished(runId, status, message ?? null, deps.now())
     return { status, ...counts, ...(message === undefined ? {} : { message }) }
   }
-  if (!settings.enabled) return finish("off")
+  const isOn = async () => (await store.settings()).enabled
 
   try {
+    if (!settings.enabled) {
+      // Sessions booked before the switch went off (for example during a run) are taken off here.
+      const rows = await store.sessions(now)
+      if (stillOn(rows, now).length === 0) return finish("off")
+      const shop = await deps.connect()
+      if (!shop) return finish("off", "Booked slots are still on Shopee: Shopee is not connected right now.")
+      const kept = await takeOff(rows, shop.flash, store, now)
+      return finish("off", kept.length === 0 ? undefined : `Shopee kept ${kept.length} booked ${kept.length === 1 ? "slot" : "slots"}. ${kept[0]}`)
+    }
+
     const shop = await deps.connect()
     if (!shop) return finish("failed", "Shopee is not connected right now.")
     const { flash } = shop
@@ -88,8 +102,34 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
       return done
     }
 
-    async function finishBooking(timeslotId: number, flashSaleId: number, items: FlashItem[]): Promise<void> {
-      await store.update(timeslotId, { state: "booked", items: await fill(flashSaleId, items), message: null }, now)
+    /**
+     * Fills a session and marks the slot booked. When Shopee refuses the products
+     * as a whole, the empty session is deleted and the slot is tried again next hour.
+     */
+    async function finishBooking(timeslotId: number, flashSaleId: number, items: FlashItem[]): Promise<boolean> {
+      try {
+        await store.update(timeslotId, { state: "booked", items: await fill(flashSaleId, items), message: null }, now)
+        return true
+      } catch (error) {
+        if (!isRefusal(error)) throw error
+        const message = explain(error, "flash sale")
+        const deleted = await onRefusal(timeslotId, () => flash.remove(flashSaleId))
+        await store.update(timeslotId, { state: "failed", items, message, ...(deleted ? { flashSaleId: null } : {}) }, now)
+        return false
+      }
+    }
+
+    /** Switches off options in a session, each with its reason. */
+    async function switchOffSome(row: SavedSession, flashSaleId: number, off: { item: FlashItem; reason: string }[]): Promise<void> {
+      if (off.length === 0) return
+      if (!(await onRefusal(row.timeslotId, () => flash.switchOffItems(flashSaleId, off.map(({ item }) => item))))) return
+      const reasons = new Map(off.map(({ item, reason }) => [item.modelId, reason]))
+      const items = row.items.map((item): FlashItem => {
+        const reason = reasons.get(item.modelId)
+        return reason === undefined ? item : { ...item, result: "switched_off", reason }
+      })
+      await store.update(row.timeslotId, { items }, now)
+      counts.switchedOff += off.length
     }
 
     /** Shopee's refusals are written on the slot and the run goes on; anything else stops it. */
@@ -105,6 +145,7 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
     }
 
     async function book(slot: Slot): Promise<boolean> {
+      if (!(await isOn())) return false
       const items = plan(slot)
       await store.noteBooking(slot, now)
       if (!items.some((item) => item.result === "on")) {
@@ -120,15 +161,18 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
         return false
       }
       await store.update(slot.timeslotId, { flashSaleId }, now)
-      await finishBooking(slot.timeslotId, flashSaleId, items)
-      return true
+      return finishBooking(slot.timeslotId, flashSaleId, items)
     }
 
     // 1. A slot noted but not finished: Shopee may have made it while its answer was lost.
     for (const row of await store.sessions(since)) {
       if (row.state !== "booking") continue
       const found = live.find((s) => s.timeslotId === row.timeslotId && (row.flashSaleId === null || s.flashSaleId === row.flashSaleId))
-      if (found && row.start.getTime() > lead) {
+      // Without a saved ID, a session counts as the dashboard's only while it holds nothing but the chosen options.
+      const ours = found && (row.flashSaleId !== null || (await flash.read(found.flashSaleId)).every((saved) => settings.modelIds.includes(saved.modelId)))
+      if (found && !ours) {
+        await store.update(row.timeslotId, { state: "failed", message: SELLER_CENTRE }, now)
+      } else if (found && row.start.getTime() > lead) {
         await store.update(row.timeslotId, { flashSaleId: found.flashSaleId }, now)
         await finishBooking(row.timeslotId, found.flashSaleId, plan(slotOf(row)))
       } else if (found) {
@@ -148,10 +192,14 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
       }
       const fresh = plan(slotOf(row))
       if (row.start.getTime() > lead) {
-        if (stalePrices(row.items, fresh).length === 0) continue
-        if (!(await onRefusal(row.timeslotId, () => flash.remove(flashSaleId)))) continue
-        await store.update(row.timeslotId, { state: "removed" }, now)
-        if (await book(slotOf(row))) counts.rebooked++
+        // Not started: a new price means booking it again; an option that may no longer go in is only switched off.
+        if (stalePrices(row.items, fresh).length > 0) {
+          if (!(await onRefusal(row.timeslotId, () => flash.remove(flashSaleId)))) continue
+          await store.update(row.timeslotId, { state: "removed" }, now)
+          if (await book(slotOf(row))) counts.rebooked++
+        } else {
+          await switchOffSome(row, flashSaleId, noLongerIn(row.items, fresh))
+        }
         continue
       }
       // Running, or about to: an option may only stay on while it is still below the price without it.
@@ -159,24 +207,20 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
         const now = fresh.find((f) => f.modelId === item.modelId)
         return item.result === "on" && !(now && now.basePrice > item.flashPrice)
       })
-      if (wrong.length === 0) continue
-      if (!(await onRefusal(row.timeslotId, () => flash.switchOffItems(flashSaleId, wrong)))) continue
-      const off = new Set(wrong.map((item) => item.modelId))
-      const items = row.items.map((item): FlashItem => (off.has(item.modelId) ? { ...item, result: "switched_off", reason: PRICE_CHANGED } : item))
-      await store.update(row.timeslotId, { items }, now)
-      counts.switchedOff += wrong.length
+      await switchOffSome(row, flashSaleId, wrong.map((item) => ({ item, reason: PRICE_CHANGED })))
     }
 
     // 3. Free slots. A slot with any session on Shopee, the dashboard's or one from Seller Centre, is not free.
     const taken = new Set(live.map((session) => session.timeslotId))
-    for (const slot of slotsToBook(await flash.slots(now, horizon), await store.sessions(since), now)) {
+    const open = await flash.slots(new Date(deps.now().getTime() + ASK_AHEAD_MS), horizon)
+    for (const slot of slotsToBook(open, await store.sessions(since), now)) {
       if (taken.has(slot.timeslotId)) continue
       if (await book(slot)) counts.booked++
     }
 
     // 4. Results: clicks and reminders, and once a session is over, how many pieces are left.
     for (const row of await store.sessions(since)) {
-      if (row.flashSaleId === null) continue
+      if (row.state !== "booked" || row.flashSaleId === null) continue
       const session = onShopee.find((s) => s.flashSaleId === row.flashSaleId)
       const change: Parameters<FlashStore["update"]>[1] = {}
       if (session && (session.clicks !== row.clicks || session.reminders !== row.reminders)) {
@@ -189,6 +233,9 @@ export async function runFlashSales(deps: FlashDeps): Promise<FlashRunResult> {
       }
       if (Object.keys(change).length > 0) await store.update(row.timeslotId, change, now)
     }
+
+    // Switched off while this run was booking: take off what is still on.
+    if (!(await isOn())) await takeOff(await store.sessions(now), flash, store, now)
 
     return finish("ok")
   } catch (error) {

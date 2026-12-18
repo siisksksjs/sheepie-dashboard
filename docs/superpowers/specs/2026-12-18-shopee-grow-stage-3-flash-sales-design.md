@@ -96,3 +96,12 @@ Other products or kits, a discount other than Rp100, more than 1 stock, Shopee's
 2. The code (the user's yes).
 3. A migration that schedules the hourly job (the user's yes).
 4. The user turns the switch on in Grow. The first booked slot and its read-back are checked on Shopee, read-only.
+
+## Changes after the independent review
+
+- When Shopee refuses a slot's products as a whole, the empty session is deleted and the slot is tried again next hour; the other slots go on.
+- The run reads the switch before each booking. A run that finds the switch off takes off any of the dashboard's sessions still on Shopee, so switching off during a run leaves nothing behind.
+- A session found in a slot whose answer was lost is only adopted when it holds nothing but the chosen options; otherwise it is a Seller Centre session and is left alone.
+- An upcoming session is deleted and booked again only when a flash price changes. An option that may no longer go in (no stock, below its safe price, taken out of the switch) is only switched off in that session.
+- Results are read only from sessions still booked.
+- Slots are asked for from a minute after the moment of asking.

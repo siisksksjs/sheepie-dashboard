@@ -1,7 +1,7 @@
 import { SINGLE_OPTIONS } from "@/lib/grow/flash-sales"
 import type { ServiceResult } from "../extras/service"
-import { explain, isRefusal } from "../problems"
 import type { FlashDeps } from "./run"
+import { stillOn, takeOff } from "./take-off"
 
 const ON = "Daily flash sales are on. The next hourly run books the slots of the next 36 hours."
 const OFF = "Daily flash sales are off. Booked slots were taken off Shopee."
@@ -31,25 +31,12 @@ export async function switchFlashSales(input: unknown, who: string, deps: FlashD
   await store.saveSettings({ ...settings, ...choice }, who, now)
   if (choice.enabled) return { success: true, message: ON }
 
-  const booked = (await store.sessions(now)).filter(
-    (row) => row.flashSaleId !== null && (row.state === "booked" || row.state === "booking") && row.end > now
-  )
-  if (booked.length === 0) return { success: true, message: OFF }
+  const rows = await store.sessions(now)
+  if (stillOn(rows, now).length === 0) return { success: true, message: OFF }
   const shop = await deps.connect()
   if (!shop) return { success: false, error: OFF_NOT_CONNECTED }
 
-  const kept: string[] = []
-  for (const row of booked) {
-    const flashSaleId = row.flashSaleId as number
-    try {
-      if (row.start <= now) await shop.flash.switchOff(flashSaleId)
-      else await shop.flash.remove(flashSaleId)
-      await store.update(row.timeslotId, { state: "removed", message: "Switched off." }, now)
-    } catch (error) {
-      if (!isRefusal(error)) throw error
-      kept.push(explain(error, "flash sale"))
-    }
-  }
+  const kept = await takeOff(rows, shop.flash, store, now)
   if (kept.length === 0) return { success: true, message: OFF }
   return {
     success: false,

@@ -149,7 +149,7 @@ function memoryStore(settings: FlashSettings = { ...DEFAULT_FLASH, enabled: true
   return { store, rows, runs, row: (timeslotId: number) => rows.get(timeslotId)! }
 }
 
-function setup({ settings, prices = PRICES, discounts = DISCOUNTS }: { settings?: FlashSettings; prices?: ModelPrice[]; discounts?: Discount[] } = {}) {
+function setup({ settings = { ...DEFAULT_FLASH, enabled: true }, prices = PRICES, discounts = DISCOUNTS }: { settings?: FlashSettings; prices?: ModelPrice[]; discounts?: Discount[] } = {}) {
   const shopee = fakeShopee()
   const memory = memoryStore(settings, shopee.events)
   const world = { now: NOW, prices, discounts, connected: true }
@@ -160,7 +160,7 @@ function setup({ settings, prices = PRICES, discounts = DISCOUNTS }: { settings?
       world.connected ? { flash: shopee.flash, prices: async () => structuredClone(world.prices), discounts: async () => structuredClone(world.discounts) } : null,
     models: async () => MODELS,
   }
-  return { shopee, memory, world, run: () => runFlashSales(deps) }
+  return { shopee, memory, world, settings, run: () => runFlashSales(deps) }
 }
 
 const summary = (items: FlashItem[]) => items.map(({ modelId, flashPrice, result, reason }) => ({ modelId, flashPrice, result, reason }))
@@ -335,5 +335,96 @@ describe("the hourly flash sale run", () => {
     expect(await run()).toMatchObject({ status: "failed", message: "Shopee is not connected right now." })
     expect(shopee.calls).toEqual([])
     expect(memory.runs).toEqual([{ status: "failed", message: "Shopee is not connected right now." }])
+  })
+  it("gives up a slot whose products Shopee refuses as a whole, deletes its empty session, and goes on", async () => {
+    const { shopee, memory, run } = setup()
+    const add = shopee.flash.add
+    shopee.flash.add = async (flashSaleId, items) => {
+      if (shopee.sessions.find((s) => s.flashSaleId === flashSaleId)!.timeslotId === 1) {
+        throw new ShopeeApiError("shop_flash_sale.item_invalid", "Shopee API: item_invalid - These items cannot join")
+      }
+      return add(flashSaleId, items)
+    }
+    expect(await run()).toMatchObject({ status: "ok", booked: 4 })
+    expect(memory.row(1)).toMatchObject({ state: "failed", flashSaleId: null, message: "Shopee said: These items cannot join" })
+    expect(shopee.sessionIn(1)).toEqual([])
+    expect(memory.row(2).state).toBe("booked")
+    shopee.flash.add = add
+    expect(await run()).toMatchObject({ status: "ok", booked: 1 })
+    expect(memory.row(1).state).toBe("booked")
+  })
+
+  it("stops booking once switched off during the run, and takes off what it booked", async () => {
+    const { shopee, memory, settings, run } = setup()
+    const create = shopee.flash.create
+    shopee.flash.create = async (timeslotId) => {
+      const id = await create(timeslotId)
+      settings.enabled = false
+      return id
+    }
+    await run()
+    expect(shopee.calls.filter((call) => call.startsWith("create"))).toEqual(["create 1"])
+    expect(shopee.sessionIn(1)).toEqual([])
+    expect(memory.row(1)).toMatchObject({ state: "removed", message: "Switched off." })
+  })
+
+  it("takes off sessions still booked when a run finds the switch off", async () => {
+    const { shopee, memory, settings, run } = setup()
+    await run()
+    settings.enabled = false
+    expect(await run()).toMatchObject({ status: "off" })
+    expect(shopee.sessions.every((s) => s.status === 0)).toBe(true)
+    expect([1, 2, 3, 4, 5].map((id) => memory.row(id).state)).toEqual(Array(5).fill("removed"))
+  })
+
+  it("never adopts a Seller Centre session in a slot whose answer was lost", async () => {
+    const { shopee, memory, run } = setup()
+    shopee.loseNextCreate = true
+    await run()
+    shopee.sessions[0].status = 0
+    const own = new Map([[111, { itemId: 222, modelId: 111, price: 50_000, stock: 5, on: true, reason: null }]])
+    shopee.sessions.push({ flashSaleId: 500, timeslotId: 1, start: SLOTS[0].start, end: SLOTS[0].end, status: 1, type: 1, clicks: 0, reminders: 0, models: own })
+    await run()
+    expect(shopee.calls).not.toContain("add 500")
+    expect(memory.row(1)).toMatchObject({ state: "failed", flashSaleId: null, message: "A flash sale made in Seller Centre is in this slot." })
+  })
+
+  it("switches off an option that ran out of stock, without rebooking the slot", async () => {
+    const { shopee, memory, world, run } = setup()
+    await run()
+    world.prices = PRICES.map((p) => (p.modelId === PILLOW ? { ...p, stock: 0 } : p))
+    shopee.calls.length = 0
+    expect(await run()).toMatchObject({ status: "ok", rebooked: 0, switchedOff: 5 })
+    expect(shopee.calls.filter((call) => call.startsWith("remove") || call.startsWith("create"))).toEqual([])
+    expect(shopee.sessionIn(2)[0].models.get(PILLOW)!.on).toBe(false)
+    expect(shopee.sessionIn(2)[0].models.get(EARPLUG)!.on).toBe(true)
+    expect(memory.row(2).items[3]).toMatchObject({ result: "switched_off", reason: "No stock on Shopee." })
+    expect(await run()).toMatchObject({ rebooked: 0, switchedOff: 0 })
+  })
+
+  it("reads no results from a session that was taken off", async () => {
+    const { shopee, memory, world, run } = setup()
+    await run()
+    await memory.store.update(1, { state: "removed", message: "Switched off." }, NOW)
+    world.now = at(11)
+    shopee.calls.length = 0
+    await run()
+    expect(shopee.calls).not.toContain("read 900")
+  })
+
+  it("asks for slots from the moment it asks, not from when the run began", async () => {
+    const { shopee, world, run } = setup()
+    const asked: Date[] = []
+    const slots = shopee.flash.slots
+    shopee.flash.minDiscountPercent = async () => {
+      world.now = new Date(world.now.getTime() + 40_000)
+      return 5
+    }
+    shopee.flash.slots = async (from, to) => {
+      asked.push(from)
+      return slots(from, to)
+    }
+    await run()
+    expect(asked[0].getTime()).toBeGreaterThanOrEqual(NOW.getTime() + 40_000)
   })
 })
