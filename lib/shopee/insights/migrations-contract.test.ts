@@ -115,3 +115,33 @@ describe("shopee bundles migration", () => {
     expect(sql).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]* TO authenticated/)
   })
 })
+
+describe("shopee flash sales migration", () => {
+  it.each(["shopee_flash_settings", "shopee_flash_sales", "shopee_flash_runs"])("%s is readable by signed-in users and changed only by the server", async (table) => {
+    const sql = await readFile("supabase/migrations/20261218000100_add_shopee_flash_sales.sql", "utf8")
+    expect(sql).toContain(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`)
+    expect(sql).toContain(`REVOKE ALL ON ${table} FROM PUBLIC, anon, authenticated`)
+    expect(sql).toContain(`GRANT ALL ON ${table} TO service_role`)
+    expect(sql).toContain(`GRANT SELECT ON ${table} TO authenticated`)
+    expect(sql).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]* TO authenticated/)
+  })
+
+  it("starts switched off, with the four single options, Rp100 off and 1 in stock", async () => {
+    const sql = await readFile("supabase/migrations/20261218000100_add_shopee_flash_sales.sql", "utf8")
+    expect(sql).toContain("enabled BOOLEAN NOT NULL DEFAULT false")
+    expect(sql).toContain("'{307549315765,292953005422,292953005431,435804255043}'")
+    expect(sql).toContain("off_amount INTEGER NOT NULL DEFAULT 100")
+    expect(sql).toContain("stock INTEGER NOT NULL DEFAULT 1")
+  })
+})
+
+describe("shopee flash sales schedule migration", () => {
+  it("runs hourly at minute 40 and calls the route with the stored secret", async () => {
+    const sql = await readFile("supabase/migrations/20261218000200_schedule_shopee_flash_sales.sql", "utf8")
+    expect(sql).toContain("'shopee-flash-sales'")
+    expect(sql).toContain("'40 * * * *'")
+    expect(sql.indexOf("cron.unschedule")).toBeLessThan(sql.indexOf("cron.schedule("))
+    expect(sql).toContain("https://dashboard.sheepiesleep.com/api/shopee/flash-sales")
+    expect(sql).toContain("'x-shopee-sync-secret', (SELECT decrypted_secret FROM vault.decrypted_secrets WHERE name = 'shopee_sync_secret')")
+  })
+})
