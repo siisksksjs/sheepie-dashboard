@@ -323,10 +323,10 @@ export function createInsightsClient(
       return listings
     },
 
-    /** What every option of the live listings costs now. */
-    async listModelPrices(): Promise<ModelPrice[]> {
+    /** What every option of the live listings costs now, or only of the listings given. */
+    async listModelPrices(itemIds?: number[]): Promise<ModelPrice[]> {
       const prices: ModelPrice[] = []
-      for (const batch of chunk(await listItemIds("NORMAL"), ITEM_BATCH)) {
+      for (const batch of chunk(itemIds ?? (await listItemIds("NORMAL")), ITEM_BATCH)) {
         const base = await readObject("product/get_item_base_info", { item_id_list: batch.join(",") })
         for (const item of rows(base.item_list, "listing details")) {
           const itemId = num(item.item_id)

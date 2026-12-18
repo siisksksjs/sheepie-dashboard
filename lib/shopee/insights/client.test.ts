@@ -305,6 +305,13 @@ describe("prices", () => {
     expect(calls.filter((c) => c.name === "product/get_model_list").map((c) => c.params.item_id)).toEqual([10])
   })
 
+  it("reads only the listings asked for", async () => {
+    const { calls, client } = shop([{ item_id: 10, has_model: true }], { model: [option(1, 289000, 218000, 46)] })
+    expect(await client.listModelPrices([10])).toEqual([{ itemId: 10, modelId: 1, originalPrice: 289000, currentPrice: 218000, stock: 46 }])
+    expect(calls.map((c) => c.name)).toEqual(["product/get_item_base_info", "product/get_model_list"])
+    expect(calls[0].params.item_id_list).toBe("10")
+  })
+
   it.each([
     ["price", { ...option(1, 289000, undefined) }],
     ["price", { ...option(1, 289000, 0) }],
