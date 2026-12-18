@@ -24,6 +24,7 @@ import {
   type DatedOrder,
 } from "./load"
 import { loadExtras, type Extras } from "./extras-query"
+import { loadFlashSales, type FlashSales } from "./flash-sales-query"
 import { loadOffers, type Offers } from "./offers-query"
 import { balanceRunway } from "./pace"
 import { PRODUCT_ROWS, rowForSku, rowLabel, type ProductRowKey } from "./products"
@@ -306,7 +307,9 @@ export async function getOfferPlans(now: Date): Promise<{ offers: Offers; extras
 
 export async function getOffersTab(
   now: Date
-): Promise<Offers & { extras: Extras; vouchers: Vouchers; freshness: Freshness; extrasFreshness: Freshness; vouchersFreshness: Freshness }> {
+): Promise<
+  Offers & { extras: Extras; vouchers: Vouchers; flashSales: FlashSales; freshness: Freshness; extrasFreshness: Freshness; vouchersFreshness: Freshness }
+> {
   const [{ offers, extras, vouchers }, freshness] = await Promise.all([
     getOfferPlans(now),
     getFreshness(["offers", "extras", "vouchers"], now),
@@ -315,6 +318,7 @@ export async function getOffersTab(
     ...offers,
     extras,
     vouchers,
+    flashSales: await loadFlashSales(await createClient(), now, offers.models),
     freshness: freshness.offers,
     extrasFreshness: freshness.extras,
     vouchersFreshness: freshness.vouchers,

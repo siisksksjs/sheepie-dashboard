@@ -5,6 +5,7 @@ import { formatCurrency } from "@/lib/utils"
 import { BundlesSection } from "./bundles-section"
 import { CostSettings } from "./cost-settings"
 import { ExtrasSection } from "./extras-section"
+import { FlashSalesSection } from "./flash-sales-section"
 import { DataNote, Empty, GrowSection, Warning } from "./data-note"
 import { Tag } from "./tag"
 import { VouchersSection } from "./vouchers-section"
@@ -42,7 +43,7 @@ function SafePrice({ offer }: { offer: OfferPrice }) {
 }
 
 export function OffersTab({
-  prices, warnings, unlinked, readAt, freshness, extrasFreshness, vouchersFreshness, extras, vouchers, settings,
+  prices, warnings, unlinked, readAt, freshness, extrasFreshness, vouchersFreshness, extras, vouchers, flashSales, settings,
 }: Awaited<ReturnType<typeof getOffersTab>>) {
   const { feeRate, packagingCost } = settings
   return (
@@ -67,6 +68,7 @@ export function OffersTab({
       {readAt !== null && <ExtrasSection {...extras} freshness={extrasFreshness} />}
       {readAt !== null && <VouchersSection {...vouchers} catalog={extras.catalog} freshness={vouchersFreshness} />}
       {readAt !== null && <BundlesSection {...vouchers} catalog={extras.catalog} />}
+      {readAt !== null && <FlashSalesSection {...flashSales} />}
       {readAt !== null && (
         <GrowSection
           title="Lowest safe prices"

@@ -105,7 +105,9 @@ function fakeShopee(slots = SLOTS) {
     },
     async list(from, to) {
       calls.push("list")
-      return sessions.filter((s) => s.start >= from && s.start <= to).map(({ models: _, ...session }) => ({ ...session }))
+      return sessions
+        .filter((s) => s.start >= from && s.start <= to)
+        .map(({ flashSaleId, timeslotId, start, end, status, type, clicks, reminders }) => ({ flashSaleId, timeslotId, start, end, status, type, clicks, reminders }))
     },
     async remove(flashSaleId) {
       calls.push(`remove ${flashSaleId}`)

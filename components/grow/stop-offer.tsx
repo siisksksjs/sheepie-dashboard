@@ -8,11 +8,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { stopBundle } from "@/lib/actions/bundle-deals"
 import { stopExtras } from "@/lib/actions/extras"
 import { stopVoucher } from "@/lib/actions/vouchers"
-import type { OfferKind } from "@/lib/shopee/problems"
 
 const STOP = { offer: stopExtras, voucher: stopVoucher, bundle: stopBundle }
 
-export function StopOffer({ id, name, what = "offer" }: { id: string; name: string; what?: OfferKind }) {
+export function StopOffer({ id, name, what = "offer" }: { id: string; name: string; what?: keyof typeof STOP }) {
   const [open, setOpen] = useState(false)
   const [stopping, startStopping] = useTransition()
 

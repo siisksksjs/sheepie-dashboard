@@ -4,6 +4,7 @@ import { DEFAULT_PACK_SIZE, getPackMultiplier, isValidPackSize } from "@/lib/pro
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import type { ShopeeDiscountRow, ShopeeModelPriceRow } from "@/lib/types/database.types"
 import { addDays, jakartaDate } from "./dates"
+import type { FlashItem } from "./flash-sales"
 import { loadCampaignAdDays, loadCampaigns, loadProducts, must } from "./load"
 import { adCostPerOrder, checkOffers, modelLabel, priceRisk, safePrices, type OfferModel, type OfferWarning, type SafePrices } from "./offers"
 import { PRODUCT_ROWS, rowForSku } from "./products"
@@ -29,6 +30,31 @@ export type Offers = {
   unlinkedItemIds: ReadonlySet<number>
   /** Null before the first reading. */
   readAt: string | null
+}
+
+type FlashRow = { start_at: string; end_at: string; items: Pick<FlashItem, "itemId" | "modelId" | "basePrice" | "flashPrice" | "result">[] }
+
+/** Prices are read in the morning, while the 00:00 to 12:00 flash sale slot runs. */
+const FLASH_LOOKBACK_MS = 3 * 86_400_000
+
+/**
+ * Shopee's price of an option, or its price without the dashboard's own flash
+ * sale when that ran as prices were read: the flash price is Rp100 below the
+ * real one and would make packs look dearer than single pieces.
+ */
+function withoutOwnFlashSale(sessions: FlashRow[]): (row: ShopeeModelPriceRow) => number {
+  return (row) => {
+    const price = Number(row.current_price)
+    const readAt = Date.parse(row.read_at)
+    for (const session of sessions) {
+      if (Date.parse(session.start_at) > readAt || Date.parse(session.end_at) <= readAt) continue
+      const item = session.items.find(
+        (i) => i.itemId === Number(row.item_id) && i.modelId === Number(row.model_id) && i.result === "on" && i.flashPrice === price
+      )
+      if (item) return item.basePrice
+    }
+    return price
+  }
 }
 
 type KitPartRow = { bundle_sku: string; component_sku: string; quantity: number }
@@ -99,7 +125,7 @@ function toPriceList(models: OfferModel[], bundleSkus: ReadonlySet<string>): Off
 
 /** The latest prices and discounts, and everything about them that needs a look. */
 export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<Offers> {
-  const [{ bundleSkus, costs: savedCosts, names }, kitParts, mapRows, priceRows, discountRows, stockRows, adCost, settings] = await Promise.all([
+  const [{ bundleSkus, costs: savedCosts, names }, kitParts, mapRows, priceRows, discountRows, stockRows, adCost, settings, flashRows] = await Promise.all([
     loadProducts(supabase),
     supabase
       .from("bundle_compositions")
@@ -118,7 +144,14 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
       .then((result) => must(result) as { sku: string; current_stock: number }[]),
     loadAdCosts(supabase, now),
     loadSettings(supabase),
+    supabase
+      .from("shopee_flash_sales")
+      .select("start_at, end_at, items")
+      .eq("state", "booked")
+      .gte("end_at", new Date(now.getTime() - FLASH_LOOKBACK_MS).toISOString())
+      .then((result) => must(result) as FlashRow[]),
   ])
+  const priceOf = withoutOwnFlashSale(flashRows)
 
   const costs = withKitCosts(savedCosts, kitParts)
   const linked = new Map(mapRows.map((row) => [`${Number(row.item_id)}:${Number(row.model_id)}`, row]))
@@ -150,7 +183,7 @@ export async function loadOffers(supabase: SupabaseClient, now: Date): Promise<O
               .map((part) => ({ sku: part.component_sku, name: names.get(part.component_sku) ?? part.component_sku }))
           : [{ sku, name: names.get(sku) ?? sku }],
         packs,
-        price: Number(row.current_price),
+        price: priceOf(row),
         stock: Number(row.stock),
         cost,
         safe: safePrices(cost, adCost(itemId), settings),

@@ -31,7 +31,7 @@ function load(overrides: Record<string, Record<string, unknown>[]> = {}) {
     ],
     shopee_model_prices: [price(10, 1, 838_000), price(20, 2, 218_000), price(20, 3, 410_000), price(20, 4, 306_000), price(21, 0, 220_000), price(40, 0, 299_000)],
     bundle_compositions: [{ bundle_sku: "Kit", component_sku: "Lumi-002", quantity: 1 }],
-    grow_settings: [], shopee_discounts: [], shopee_ad_campaigns: [], shopee_ad_daily: [],
+    grow_settings: [], shopee_discounts: [], shopee_flash_sales: [], shopee_ad_campaigns: [], shopee_ad_daily: [],
     stock_on_hand: [{ sku: "Lumi-002", current_stock: 153 }, { sku: "Cervi-001", current_stock: 78 }],
     shopee_extras_offers: [], shopee_extras_log: [], shopee_extras_sales: [], shopee_bundles: [],
     ...overrides,

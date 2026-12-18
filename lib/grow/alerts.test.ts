@@ -25,7 +25,7 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     shopee_ad_balance: [{ read_at: "2026-12-15T07:20:00Z", balance: 9_000_000, auto_top_up: null }],
     shopee_reviews: [],
     shopee_model_prices: [],
-    shopee_discounts: [],
+    shopee_discounts: [], shopee_flash_sales: [], shopee_flash_settings: [], shopee_flash_runs: [],
     stock_on_hand: [],
     bundle_compositions: [],
     grow_settings: [],
@@ -149,6 +149,57 @@ describe("sendMorningDigest", () => {
     expect(emails[0].html).toContain("Talinya longgar")
     expect(emails[0].html).not.toContain("from long ago")
     expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
+  })
+
+  describe("daily flash sales", () => {
+    const item = (modelId: number, label: string, result: string, reason: string | null) => ({
+      itemId: 1, modelId, label, basePrice: 218_000, flashPrice: 217_900, stock: 1, result, reason, left: null,
+    })
+    const session = (timeslotId: number, startAt: string, extra: Record<string, unknown> = {}) => ({
+      timeslot_id: timeslotId, flash_sale_id: 900 + timeslotId, start_at: startAt, end_at: "2026-12-16T11:00:00Z", state: "booked",
+      items: [item(1, "Earplug", "on", null), item(2, "Eye mask Apricot", "refused", "already in add on deal")],
+      clicks: null, reminders: null, message: null, ...extra,
+    })
+    const on = [{ enabled: true, model_ids: [1, 2], off_amount: 100, stock: 1 }]
+
+    it("names an option Shopee refused once a week, and a slot that was not booked", async () => {
+      const { deps, emails } = setup(
+        {
+          shopee_flash_settings: on,
+          shopee_flash_sales: [
+            session(1, "2026-12-15T05:00:00Z"),
+            session(2, "2026-12-15T11:00:00Z"),
+            session(3, "2026-12-15T17:00:00Z", { state: "failed", items: [], message: "Shopee said: This time slot is full" }),
+            // Too far ahead to be news yet.
+            session(4, "2026-12-17T05:00:00Z", { items: [item(3, "Pillow", "refused", "too expensive")] }),
+          ],
+        },
+        MORNING
+      )
+      expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 2 })
+      expect(emails[0].html).toContain("Flash sale: Eye mask Apricot was not put in. already in add on deal")
+      expect(emails[0].html).toContain("Shopee said: This time slot is full")
+      expect(emails[0].html).not.toContain("Pillow")
+    })
+
+    it("says when the hourly booking failed three times in a row", async () => {
+      const run = (id: number, status: string) => ({ id, started_at: `2026-12-15T0${id}:00:00Z`, finished_at: null, status, message: "Shopee is not connected right now." })
+      const { deps, emails } = setup({ shopee_flash_settings: on, shopee_flash_runs: [run(1, "ok"), run(2, "failed"), run(3, "failed"), run(4, "failed")] }, MORNING)
+      expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+      expect(emails[0].html).toContain("Daily flash sales: the hourly booking failed 3 times in a row (Shopee is not connected right now.)")
+    })
+
+    it("still sends the other news when the flash sale check breaks", async () => {
+      const { deps, tables, emails } = setup({ shopee_reviews: [review(1, "2026-12-14T01:00:00Z")] }, MORNING)
+      delete (tables as Record<string, unknown>).shopee_flash_settings
+      expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 2 })
+      expect(emails[0].html).toContain("Daily flash sales: the check failed")
+    })
+
+    it("says nothing while switched off", async () => {
+      const { deps } = setup({ shopee_flash_sales: [session(1, "2026-12-15T05:00:00Z")] }, MORNING)
+      expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
+    })
   })
 
   it("escapes what reviewers write", async () => {

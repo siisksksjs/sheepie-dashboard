@@ -388,7 +388,7 @@ describe("getOffersTab", () => {
           shopee_model_prices: [
             { item_id: 10, model_id: 1, original_price: 218_000, current_price: 218_000, stock: 5, read_at: "2026-12-14T22:31:00Z" },
           ],
-          shopee_discounts: [],
+          shopee_discounts: [], shopee_flash_sales: [], shopee_flash_settings: [], shopee_flash_runs: [],
           bundle_compositions: [],
           grow_settings: [],
           stock_on_hand: [{ sku: "Lumi-001", current_stock: 0 }],
@@ -403,7 +403,9 @@ describe("getOffersTab", () => {
         })
       )
     )
-    const { prices, warnings, freshness, extras, extrasFreshness } = await getOffersTab(NOW)
+    const { prices, warnings, freshness, extras, extrasFreshness, flashSales } = await getOffersTab(NOW)
+    expect(flashSales.settings.enabled).toBe(false)
+    expect(flashSales.options).toHaveLength(4)
     expect(extras.catalog.listings).toHaveLength(1)
     expect(extrasFreshness).toEqual({ lastOk: null, lastFailed: null })
     expect(prices).toHaveLength(1)

@@ -41,7 +41,7 @@ async function load(overrides: Record<string, Record<string, unknown>[]> = {}) {
       { item_id: 30, model_id: 1, item_name: "Plug", sku: "Calmi", pack_size: "single" },
     ],
     shopee_model_prices: [price(20, 218_000), price(30, 88_000)],
-    bundle_compositions: [], grow_settings: [], shopee_discounts: [], shopee_ad_campaigns: [], shopee_ad_daily: [], stock_on_hand: [],
+    bundle_compositions: [], grow_settings: [], shopee_discounts: [], shopee_flash_sales: [], shopee_ad_campaigns: [], shopee_ad_daily: [], stock_on_hand: [],
     shopee_extras_offers: [], shopee_extras_log: [], shopee_extras_sales: [], shopee_vouchers: [], shopee_bundles: [], orders: [],
     ...overrides,
   }) as unknown as SupabaseClient

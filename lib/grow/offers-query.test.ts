@@ -28,7 +28,7 @@ function load(overrides: Record<string, Record<string, unknown>[]> = {}, failing
     shopee_model_prices: [price(10, 1, 218_000), price(10, 2, 426_000), price(10, 3, 306_000), price(20, 0, 299_000), price(30, 0, 250_000), price(99, 9, 1)],
     bundle_compositions: [],
     grow_settings: [],
-    shopee_discounts: [],
+    shopee_discounts: [], shopee_flash_sales: [],
     shopee_ad_campaigns: [
       { campaign_id: 1, item_ids: [10], status: "ongoing" },
       { campaign_id: 2, item_ids: [10], status: "paused" },
@@ -61,6 +61,20 @@ describe("loadOffers", () => {
       // Sold in two listings: the lowest price counts, with the ads of the listing that has them.
       { key: "Kit:1", label: "Silence & Darkness Kit", price: 299_000, safe: { withAds: 177_000, asExtra: 114_000 }, risk: null },
     ])
+  })
+
+  it("shows the price without the dashboard's own flash sale that ran when prices were read", async () => {
+    const session = (start_at: string, end_at: string, state = "booked") => ({
+      timeslot_id: 1, flash_sale_id: 900, start_at, end_at, state,
+      items: [{ itemId: 10, modelId: 1, label: "Mask", basePrice: 218_000, flashPrice: 217_900, stock: 1, result: "on", reason: null, left: null }],
+    })
+    const read = async (sessions: Record<string, unknown>[]) =>
+      (await load({ shopee_model_prices: [price(10, 1, 217_900), price(10, 2, 426_000)], shopee_flash_sales: sessions })).prices.find((p) => p.key === "Lumi-001:1")?.price
+    expect(await read([session("2026-12-15T17:00:00Z", "2026-12-16T05:00:00Z")])).toBe(218_000)
+    // Not running when prices were read, removed, or another price: Shopee's price stays.
+    expect(await read([session("2026-12-15T23:00:00Z", "2026-12-16T05:00:00Z")])).toBe(217_900)
+    expect(await read([session("2026-12-15T17:00:00Z", "2026-12-16T05:00:00Z", "removed")])).toBe(217_900)
+    expect(await read([])).toBe(217_900)
   })
 
   it("has nothing to show before the first reading", async () => {

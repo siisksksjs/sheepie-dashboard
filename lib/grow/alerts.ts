@@ -14,6 +14,7 @@ import {
   loadShopAdDays,
   must,
 } from "./load"
+import { createFlashStore } from "@/lib/shopee/flash-sales/store"
 import { loadOffers } from "./offers-query"
 import { balanceIsLow, balanceRunway, budgetUsedEarly } from "./pace"
 import { rowLabel } from "./products"
@@ -38,6 +39,11 @@ const PART_LABELS: Record<string, string> = {
   keywords: "Keywords",
   ads_hourly: "Hourly ad check",
 }
+/** Slots this close are news; later ones come up in the next mornings. */
+const FLASH_NEWS_MS = 24 * 3_600_000
+/** The same problem with the same option is told once a week, not for every slot. */
+const FLASH_QUIET_HOURS = 7 * 24 - 6
+const FLASH_FAILED_RUNS = 3
 /** Allows for one missed hourly read before the digest mentions it. */
 const HOURLY_READ_MAX_AGE_MS = 3 * 3_600_000
 
@@ -242,6 +248,38 @@ async function findOfferProblems(supabase: SupabaseClient, now: Date): Promise<D
   }
 }
 
+/** Options Shopee refused or that were left out, and slots that could not be booked, of the next day. */
+async function findFlashProblems(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
+  const store = createFlashStore(supabase)
+  if (!(await store.settings()).enabled) return []
+  const items: DigestItem[] = []
+  const add = (key: string, html: string) => {
+    if (!items.some((item) => item.key === key)) items.push({ section: "offers", key, quietHours: FLASH_QUIET_HOURS, html })
+  }
+  for (const session of await store.sessions(now)) {
+    if (session.start <= now || session.start.getTime() > now.getTime() + FLASH_NEWS_MS) continue
+    if (session.state === "failed") add(`flash:slot:${session.message}`, `Flash sale at ${formatMoment(session.start.toISOString())} was not booked. ${escapeHtml(session.message ?? "")}`)
+    if (session.state !== "booked") continue
+    for (const item of session.items) {
+      if (item.result === "on" || !item.reason) continue
+      add(`flash:${item.modelId}:${item.reason}`, `Flash sale: ${escapeHtml(item.label)} was not put in. ${escapeHtml(item.reason)}`)
+    }
+  }
+  const failed = await store.failedRunsInARow()
+  if (failed >= FLASH_FAILED_RUNS) {
+    const runs = must(
+      await supabase.from("shopee_flash_runs").select("message").eq("status", "failed").order("started_at", { ascending: false }).limit(1)
+    ) as { message: string | null }[]
+    items.push({
+      section: "reads",
+      key: `failed:flash_sales:${jakartaDate(now)}`,
+      quietHours: null,
+      html: `Daily flash sales: the hourly booking failed ${failed} times in a row (${escapeHtml(runs[0]?.message ?? "no reason given")})`,
+    })
+  }
+  return items
+}
+
 async function findFailedReads(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
   const today = jakartaDate(now)
   const runs = must(
@@ -296,6 +334,14 @@ export async function sendMorningDigest(deps: AlertDeps): Promise<{ sent: boolea
       findLowReviews(supabase, now, productName),
       findConversionDrops(supabase, today, productName),
       findFailedReads(supabase, now),
+      findFlashProblems(supabase, now).catch((error: unknown): DigestItem[] => [
+        {
+          section: "reads",
+          key: `failed:flash_check:${jakartaDate(now)}`,
+          quietHours: null,
+          html: `Daily flash sales: the check failed (${escapeHtml(error instanceof Error ? error.message : "unknown error")})`,
+        },
+      ]),
     ])
   ).flat()
   const items: DigestItem[] = []
