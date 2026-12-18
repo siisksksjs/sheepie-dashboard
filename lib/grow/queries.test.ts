@@ -396,6 +396,7 @@ describe("getOffersTab", () => {
           shopee_extras_log: [],
           shopee_extras_sales: [],
           shopee_vouchers: [],
+          shopee_bundles: [],
           shopee_insight_runs: [
             { id: 1, part: "offers", status: "ok", message: null, started_at: "2026-12-14T22:31:00Z", finished_at: "2026-12-14T22:31:20Z" },
           ],

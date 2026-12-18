@@ -33,7 +33,7 @@ function load(overrides: Record<string, Record<string, unknown>[]> = {}) {
     bundle_compositions: [{ bundle_sku: "Kit", component_sku: "Lumi-002", quantity: 1 }],
     grow_settings: [], shopee_discounts: [], shopee_ad_campaigns: [], shopee_ad_daily: [],
     stock_on_hand: [{ sku: "Lumi-002", current_stock: 153 }, { sku: "Cervi-001", current_stock: 78 }],
-    shopee_extras_offers: [], shopee_extras_log: [], shopee_extras_sales: [],
+    shopee_extras_offers: [], shopee_extras_log: [], shopee_extras_sales: [], shopee_bundles: [],
     ...overrides,
   }
   return loadExtras(fakeSupabase(tables) as unknown as SupabaseClient, NOW)
@@ -72,6 +72,17 @@ describe("loadExtras", () => {
   it("also lists a listing that no product is linked to, so nothing can pass it by", async () => {
     const { catalog } = await load({ shopee_model_prices: [price(10, 1, 838_000), price(99, 1, 400_000)] })
     expect(catalog.listings[1]).toEqual({ itemId: 99, label: "Listing 99", price: null, hasUnlinked: true })
+  })
+
+  it("keeps the products of an open bundle busy", async () => {
+    const bundle = {
+      id: "b1", name: "Buy more", items: [{ itemId: 20, label: "Mask" }], tiers: [{ pieces: 2, percent: 5 }], max_sets: 10, start_at: "2026-12-10T00:00:00Z",
+      end_at: "2026-12-30T00:00:00Z", state: "live", message: null, created_at: "2026-12-09T00:00:00Z", stopped_at: null,
+    }
+    const { open, suggestion, giftSuggestion } = await load({ shopee_bundles: [bundle, { ...bundle, id: "b2", state: "stopped" }] })
+    expect(open).toEqual([{ name: "Buy more", itemIds: [20], startAt: "2026-12-10T00:00:00Z", endAt: "2026-12-30T00:00:00Z" }])
+    expect(suggestion?.extras[0]?.itemId).not.toBe(20)
+    expect(giftSuggestion?.extras[0]?.itemId).not.toBe(20)
   })
 
   it("suggests a gift only while its products are free", async () => {

@@ -1,5 +1,7 @@
 import { wasSeen, type OfferStatus } from "@/lib/grow/extras"
-import { formatMoment } from "@/lib/grow/format"
+import { formatMoment, formatPercent } from "@/lib/grow/format"
+import type { ReachCompared } from "@/lib/grow/reach-query"
+import type { Reach } from "@/lib/grow/vouchers"
 import { Tag } from "./tag"
 
 const STATUS: Record<OfferStatus, { label: string; variant: "success" | "warning" | "secondary" | "destructive" }> = {
@@ -20,6 +22,15 @@ export function whenText(offer: { status: OfferStatus; startAt: string; endAt: s
   if (offer.status === "stopped" && !wasSeen(offer)) return "Stopped before it started"
   return `${formatMoment(offer.startAt)} to ${formatMoment(offer.stoppedAt ?? offer.endAt)}`
 }
+
+const share = ({ orders, reached }: Reach) => (orders === 0 ? "no orders" : `${formatPercent(reached / orders)} of ${orders} orders`)
+
+/** The share of orders that bought enough, and the same for just before. */
+export const ReachLine = ({ label, reach: { days, during, before } }: { label: string; reach: ReachCompared }) => (
+  <p>
+    {label}: <strong>{share(during)}</strong> in {days} whole days, {share(before)} in the {days} days before
+  </p>
+)
 
 export function History({ log }: { log: { id: number; at: string; who: string; what: string }[] }) {
   if (log.length === 0) return null

@@ -1,5 +1,5 @@
 import type { PackSize } from "@/lib/types/database.types"
-import type { ShopeeOrderDetail } from "./client"
+import { BUNDLE_DEAL, ShopeeApiError, type ShopeeBundleLine, type ShopeeOrderDetail } from "./client"
 
 export type ListingKey = `${number}:${number}`
 export type ListingMap = Map<ListingKey, { sku: string; pack_size: PackSize }>
@@ -45,6 +45,26 @@ export function jakartaDate(unixSeconds: number): string {
   const day = parts.find((part) => part.type === "day")?.value
 
   return `${year}-${month}-${day}`
+}
+
+type OrderItem = ShopeeOrderDetail["item_list"][number]
+export const isInBundle = (item: OrderItem) => item.promotion_type === BUNDLE_DEAL && !(item.model_discounted_price > 0)
+
+/**
+ * The order with real prices for its bundle products, which the order details
+ * list for 0. Shopee repeats an option for every set, so all its sets together
+ * give the price of one piece.
+ */
+export function withBundlePrices(detail: ShopeeOrderDetail, bundleLines: ShopeeBundleLine[]): ShopeeOrderDetail {
+  const priceOf = ({ item_id, model_id }: OrderItem): number => {
+    const sets = bundleLines.filter((line) => line.item_id === item_id && line.model_id === model_id)
+    const price = sets.reduce((sum, line) => sum + line.total, 0) / sets.reduce((sum, line) => sum + line.quantity, 0)
+    if (!(price > 0 && Number.isFinite(price))) {
+      throw new ShopeeApiError("http_malformed", "Shopee sent an order without the price of a bundle product")
+    }
+    return price
+  }
+  return { ...detail, item_list: detail.item_list.map((item) => (isInBundle(item) ? { ...item, model_discounted_price: priceOf(item) } : item)) }
 }
 
 export function buildShopeeOrderPayload(

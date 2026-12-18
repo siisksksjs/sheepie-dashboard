@@ -1,11 +1,8 @@
 import { formatCurrency } from "@/lib/utils"
-import { MAX_SPEND, unknownProfit, worstOrder, type BasketResult, type Good, type Needed, type WorstOrder } from "./baskets"
+import { MAX_SPEND, onlyLoss, unknownProfit, worstOrder, type BasketResult, type Good, type Needed, type WorstOrder } from "./baskets"
 import { isDraftId, isId, isTime, type ExtraOption, type ExtrasCatalog } from "./extras"
+import { checkQuickDates } from "./quick-dates"
 
-const HOUR = 3_600_000
-const DAY = 24 * HOUR
-/** Shopee refuses a start that has passed, so this leaves time to read the review and send it. */
-const SOONEST_START_MS = 10 * 60_000
 /** Shopee's limit is 3 months; the shortest three have 89 days. */
 const MAX_DAYS = 89
 const NAME_MAX = 40
@@ -50,6 +47,10 @@ export type OpenExtra = {
   startAt: string
   endAt: string
 }
+/** One step of a bundle deal: this many pieces for this much off. */
+export type Tier = { pieces: number; percent: number }
+/** A bundle deal whose products can be bought with a voucher. */
+export type OpenBundle = { name: string; itemIds: number[]; tiers: Tier[]; startAt: string; endAt: string }
 type Running = Terms & { start: Date; end: Date }
 export type OpenVoucher = Terms & { name: string; startAt: string; endAt: string }
 
@@ -78,10 +79,6 @@ export function parseVoucher(input: unknown): VoucherDraft | null {
   }
 }
 
-export function voucherStart(startAt: string | null, now: Date): Date {
-  return startAt === null ? new Date(now.getTime() + SOONEST_START_MS) : new Date(startAt)
-}
-
 export function discountAt({ percent, amount }: Discount, spend: number): number {
   return percent === null ? amount : Math.min((spend * percent) / 100, amount)
 }
@@ -107,9 +104,6 @@ function worstWith(
 /** The order with the voucher that earns the least. Null when a cost is unknown or something is not filled in. */
 export const voucherOrder = (terms: Terms, catalog: ExtrasCatalog): WorstOrder | null =>
   worstWith(terms, { goods: goodsOf(terms, catalog), minSpend: terms.minSpend }, catalog)
-
-const onlyLoss = (order: WorstOrder | null): BasketResult | null =>
-  order && order.left < 0 ? { basket: order.basket, left: order.left } : null
 
 /** Dates that are not picked yet overlap with everything. */
 const isApart = ({ start, end }: Running, other: { startAt: string; endAt: string }) =>
@@ -140,6 +134,31 @@ export function stackedExtraLoss(voucher: Running, offer: OpenExtra, catalog: Ex
     .filter((option) => offer.mainItemIds.includes(option.itemId) && option.cost !== null)
     .map((option) => ({ good: option, counts: covers(voucher, option.itemId) }))
   return onlyLoss(worstWith(voucher, { goods: [...goodsOf(voucher, catalog), ...extras], minSpend: voucher.minSpend, needed }, catalog))
+}
+
+/**
+ * The loss on an order that uses the voucher on products at the bundle price,
+ * or null when there is none. On the safe side: every piece of the bundle gets
+ * the step's discount, and the lowest spend may be reached before it.
+ */
+export function stackedBundleLoss(voucher: Running, bundle: OpenBundle, catalog: ExtrasCatalog): BasketResult | null {
+  if (isApart(voucher, bundle)) return null
+  const isInBundle = (option: ExtraOption) => bundle.itemIds.includes(option.itemId)
+  const goods = goodsOf(voucher, catalog).filter((option) => option.cost !== null)
+  if (!goods.some(isInBundle)) return null
+  const isInside = bundle.itemIds.every((itemId) => covers(voucher, itemId))
+  return bundle.tiers.reduce<BasketResult | null>((worst, { pieces, percent }) => {
+    const cheaper = goods.filter(isInBundle).map((option) => ({
+      ...option,
+      label: `${option.label} at ${percent}% off`,
+      price: Math.floor((option.price * (100 - percent)) / 100),
+    }))
+    const allPieces = isInside ? pieces * Math.min(...cheaper.map((good) => good.price)) : 0
+    const minSpend = Math.min(MAX_SPEND, Math.max(allPieces, Math.ceil((voucher.minSpend * (100 - percent)) / 100)))
+    const others = goods.filter((option) => !isInBundle(option))
+    const loss = onlyLoss(worstWith(voucher, { goods: [...others, ...cheaper], minSpend }, catalog))
+    return loss && loss.left < (worst?.left ?? 0) ? loss : worst
+  }, null)
 }
 
 /** The loss when an option that is sold out now comes back while the voucher runs, or null when there is none. */
@@ -191,26 +210,26 @@ export function checkVoucher(draft: VoucherDraft, catalog: ExtrasCatalog, now: D
     errors.push(`The number of uses must be 1 to ${MAX_USES.toLocaleString("id-ID")}.`)
   }
 
-  if (draft.startAt === "" || draft.endAt === "") return [...errors, "Pick the dates."]
-  const start = voucherStart(draft.startAt, now).getTime()
-  const end = Date.parse(draft.endAt)
-  if (start <= now.getTime()) errors.push("The start has already passed.")
-  else if (end < start + HOUR) errors.push("The end must be at least 1 hour after the start.")
-  else if (end > start + MAX_DAYS * DAY) errors.push("Shopee allows at most 3 months.")
-  return errors
+  const wrongDates = checkQuickDates(draft, now, { maxDays: MAX_DAYS, tooLong: "Shopee allows at most 3 months." })
+  return wrongDates ? [...errors, wrongDates] : errors
 }
 
 /** What an order paid for each product, before any voucher. */
-export type RecentOrder = { sku: string; amount: number }[]
-/** Orders with the voucher's products, and those among them that spent enough. */
+export type RecentOrder = { sku: string; amount: number; quantity: number }[]
+/** Orders with the offer's products, and those among them that bought enough. */
 export type Reach = { orders: number; reached: number }
 
-/** `skus` null is the whole shop. */
-export function countReach(orders: RecentOrder[], skus: ReadonlySet<string> | null, minSpend: number): Reach {
-  const spent = orders
-    .map((lines) => lines.reduce((sum, line) => sum + (skus === null || skus.has(line.sku) ? line.amount : 0), 0))
-    .filter((amount) => amount > 0)
-  return { orders: spent.length, reached: spent.filter((amount) => amount >= minSpend).length }
+/** `goal` is a lowest spend, or a number of pieces. `skus` null is the whole shop. */
+export function countReach(
+  orders: RecentOrder[],
+  skus: ReadonlySet<string> | null,
+  goal: number,
+  unit: "amount" | "quantity" = "amount"
+): Reach {
+  const bought = orders
+    .map((lines) => lines.reduce((sum, line) => sum + (skus === null || skus.has(line.sku) ? line[unit] : 0), 0))
+    .filter((total) => total > 0)
+  return { orders: bought.length, reached: bought.filter((total) => total >= goal).length }
 }
 
 /** A first voucher: buyers of one of the two cheapest products get something off when they add the other. */

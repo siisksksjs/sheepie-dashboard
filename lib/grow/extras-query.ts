@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { isQualifyingSalesStatus } from "@/supabase/functions/_shared/sales-metrics"
+import { loadSavedBundles, type SavedBundle } from "./bundles-query"
 import {
   isOpen, offerStatus, suggestGift, suggestOffer, summarizeExtras,
   type Draft, type ExtraOption, type ExtrasCatalog, type ExtrasResult, type OfferState, type OfferStatus, type OpenOffer,
@@ -34,7 +35,9 @@ export type Extras = {
   catalog: ExtrasCatalog
   /** Newest first. */
   offers: ExtrasOffer[]
-  /** The ones that keep their products busy. */
+  /** Newest first. */
+  bundles: SavedBundle[]
+  /** The offers and bundles that keep their products busy. */
   open: OpenOffer[]
   suggestion: Pick<Draft, "mainItemIds" | "extras"> | null
   giftSuggestion: Pick<Draft, "mainItemIds" | "extras" | "minSpend"> | null
@@ -184,23 +187,25 @@ async function loadSavedOffers(supabase: SupabaseClient, feeRate: number, now: D
   }))
 }
 
-/** Everything about checkout extras and gift deals. Pass `loaded` when the offers are already read. */
+/** Everything about checkout extras, gift deals and bundles. Pass `loaded` when the offers are already read. */
 export async function loadExtras(supabase: SupabaseClient, now: Date, loaded?: Offers): Promise<Extras> {
   const all = loaded ?? (await loadOffers(supabase, now))
-  const [catalog, offers] = await Promise.all([loadCatalog(supabase, all), loadSavedOffers(supabase, all.settings.feeRate, now)])
-  const open = offers
+  const [catalog, offers, bundles] = await Promise.all([
+    loadCatalog(supabase, all),
+    loadSavedOffers(supabase, all.settings.feeRate, now),
+    loadSavedBundles(supabase, now),
+  ])
+  const open = [
+    ...offers.map((offer) => ({ ...offer, items: [...offer.mainItems, ...offer.extras] })),
+    ...bundles,
+  ]
     .filter((offer) => isOpen(offer.status))
-    .map((offer) => ({
-      name: offer.name,
-      itemIds: [...new Set([...offer.mainItems, ...offer.extras].map((item) => item.itemId))],
-      startAt: offer.startAt,
-      endAt: offer.endAt,
-    }))
+    .map(({ name, items, startAt, endAt }) => ({ name, itemIds: [...new Set(items.map((item) => item.itemId))], startAt, endAt }))
   const busy = new Set(open.flatMap((offer) => offer.itemIds))
   const free = {
     ...catalog,
     listings: catalog.listings.filter((listing) => !busy.has(listing.itemId)),
     options: catalog.options.filter((option) => !busy.has(option.itemId)),
   }
-  return { settings: all.settings, catalog, offers, open, suggestion: suggestOffer(free), giftSuggestion: suggestGift(catalog, busy) }
+  return { settings: all.settings, catalog, offers, bundles, open, suggestion: suggestOffer(free), giftSuggestion: suggestGift(catalog, busy) }
 }

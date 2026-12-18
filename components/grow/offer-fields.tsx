@@ -13,10 +13,11 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { approveExtras } from "@/lib/actions/extras"
 import type { BasketResult, WorstOrder } from "@/lib/grow/baskets"
 import { checkDraft, resolveStart, type Draft, type ExtraOption, type ExtrasCatalog, type OpenOffer } from "@/lib/grow/extras"
-import { fromJakartaInput, parseRupiah, toJakartaInput } from "@/lib/grow/extras-form"
+import { fromJakartaInput, parseRupiah, parseWhole, toJakartaInput } from "@/lib/grow/extras-form"
 import { formatMoment } from "@/lib/grow/format"
 import type { OpenVoucher } from "@/lib/grow/vouchers"
 import type { ServiceResult } from "@/lib/shopee/extras/service"
+import type { OfferKind } from "@/lib/shopee/problems"
 import { formatCurrency } from "@/lib/utils"
 import { GrowSection, Warning } from "./data-note"
 
@@ -24,7 +25,7 @@ export type Extra = Draft["extras"][number]
 export const keyOf = ({ itemId, modelId }: Pick<Extra, "itemId" | "modelId">) => `${itemId}:${modelId}`
 export const optionOf = (extra: Extra, catalog: ExtrasCatalog) => catalog.options.find((option) => keyOf(option) === keyOf(extra))
 
-/** The state of an offer or voucher that is being made, from the first field to the approval. */
+/** The state of an offer, voucher or bundle that is being made, from the first field to the approval. */
 export function useDraft<D extends { id: string }>(
   first: () => D,
   check: (draft: D, at: Date) => string[],
@@ -105,6 +106,12 @@ export function ProductChecks({
   )
 }
 
+/** Says which add-on, gift or bundle deal a product is in already. */
+export const busyNote = (open: OpenOffer[], now: string) => (itemId: number) => {
+  const other = open.find((row) => row.itemIds.includes(itemId) && Date.parse(row.endAt) > Date.parse(now))
+  return other ? `In “${other.name}” until ${formatMoment(other.endAt)}` : null
+}
+
 export function MainProducts({
   offer: { draft, change }, catalog, open, now, note,
 }: {
@@ -120,10 +127,7 @@ export function MainProducts({
         catalog={catalog}
         picked={draft.mainItemIds}
         onChange={(mainItemIds) => change({ mainItemIds })}
-        noteFor={(itemId) => {
-          const other = open.find((row) => row.itemIds.includes(itemId) && Date.parse(row.endAt) > Date.parse(now))
-          return other ? `In “${other.name}” until ${formatMoment(other.endAt)}` : null
-        }}
+        noteFor={busyNote(open, now)}
       />
     </GrowSection>
   )
@@ -150,8 +154,8 @@ export function RupiahField({ id, label, value, onChange }: { id: string; label:
   )
 }
 
-/** What the worst order with a gift or voucher leaves. A loss is an error, shown above the review button. */
-export function WorstOrderNote({ order, what }: { order: WorstOrder | null; what: "gift" | "voucher" }) {
+/** What the worst order with a gift, voucher or bundle leaves. A loss is an error, shown above the review button. */
+export function WorstOrderNote({ order, what }: { order: WorstOrder | null; what: "gift" | "voucher" | "bundle" }) {
   if (!order || order.left < 0) return null
   const { basket, left, withAd } = order
   return (
@@ -174,13 +178,54 @@ export function WorstOrderNote({ order, what }: { order: WorstOrder | null; what
   )
 }
 
-/** Vouchers and gift deals that lose money when one order has both. */
+/** Other offers that lose money when one order has both. */
 export function StackedLosses({ losses }: { losses: { name: string; basket: string; left: number }[] }) {
   return losses.map(({ name, basket, left }) => (
     <Warning key={name}>
       A buyer can also get “{name}” in the same order. With both, {basket} loses about {formatCurrency(-left)}.
     </Warning>
   ))
+}
+
+/** Warns about an option that is sold out now and would lose money once it is back. */
+export function RestockNote({ loss, what }: { loss: BasketResult | null; what: OfferKind }) {
+  if (!loss) return null
+  return (
+    <Warning>
+      Something here is sold out now. If you add stock while the {what} runs, {loss.basket} loses about {formatCurrency(-loss.left)}.
+    </Warning>
+  )
+}
+
+/** A whole number. 0 is shown as empty; what is not a whole number stays as typed and counts as NaN, so the checks refuse it. */
+export function NumberField({
+  id, label, value, onChange, children,
+}: {
+  id: string
+  label: string
+  value: number
+  onChange: (value: number) => void
+  children?: ReactNode
+}) {
+  const [typed, setTyped] = useState<string | null>(null)
+  return (
+    <div className="grid content-start gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        className="num"
+        inputMode="numeric"
+        autoComplete="off"
+        value={typed ?? (value || "")}
+        onChange={(event) => {
+          const next = parseWhole(event.target.value)
+          setTyped(Number.isNaN(next) ? event.target.value : null)
+          onChange(next)
+        }}
+      />
+      {children && <p className="text-[13px] text-muted-foreground">{children}</p>}
+    </div>
+  )
 }
 
 type RunningVoucher = OpenVoucher & { start: Date; end: Date }
@@ -308,7 +353,7 @@ export function OfferReview({
   offer, what = "offer", soonest = SOONEST_OFFER, children,
 }: {
   offer: Omit<Offer, "draft" | "change"> & { draft: Timed }
-  what?: "offer" | "voucher"
+  what?: OfferKind
   soonest?: Soonest
   children: ReactNode
 }) {

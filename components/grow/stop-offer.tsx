@@ -5,16 +5,20 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import { stopBundle } from "@/lib/actions/bundle-deals"
 import { stopExtras } from "@/lib/actions/extras"
 import { stopVoucher } from "@/lib/actions/vouchers"
+import type { OfferKind } from "@/lib/shopee/problems"
 
-export function StopOffer({ id, name, what = "offer" }: { id: string; name: string; what?: "offer" | "voucher" }) {
+const STOP = { offer: stopExtras, voucher: stopVoucher, bundle: stopBundle }
+
+export function StopOffer({ id, name, what = "offer" }: { id: string; name: string; what?: OfferKind }) {
   const [open, setOpen] = useState(false)
   const [stopping, startStopping] = useTransition()
 
   function stop() {
     startStopping(async () => {
-      const result = await (what === "voucher" ? stopVoucher(id) : stopExtras(id)).catch(() => null)
+      const result = await STOP[what](id).catch(() => null)
       if (result?.success) {
         toast.success(result.message)
         setOpen(false)

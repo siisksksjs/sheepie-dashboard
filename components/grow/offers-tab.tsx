@@ -2,6 +2,7 @@ import type { OfferPrice } from "@/lib/grow/offers-query"
 import type { getOffersTab } from "@/lib/grow/queries"
 import { formatPercent } from "@/lib/grow/format"
 import { formatCurrency } from "@/lib/utils"
+import { BundlesSection } from "./bundles-section"
 import { CostSettings } from "./cost-settings"
 import { ExtrasSection } from "./extras-section"
 import { DataNote, Empty, GrowSection, Warning } from "./data-note"
@@ -65,6 +66,7 @@ export function OffersTab({
       </GrowSection>
       {readAt !== null && <ExtrasSection {...extras} freshness={extrasFreshness} />}
       {readAt !== null && <VouchersSection {...vouchers} catalog={extras.catalog} freshness={vouchersFreshness} />}
+      {readAt !== null && <BundlesSection {...vouchers} catalog={extras.catalog} />}
       {readAt !== null && (
         <GrowSection
           title="Lowest safe prices"

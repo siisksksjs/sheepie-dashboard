@@ -1,5 +1,7 @@
 import { ShopeeApiError } from "./client"
 
+export type OfferKind = "offer" | "voucher" | "bundle"
+
 /** A problem found here, in words meant for the screen. */
 export class OfferProblem extends Error {}
 
@@ -12,7 +14,7 @@ export function isRefusal(error: unknown): error is ShopeeApiError {
 }
 
 /** What went wrong, without addresses or tokens. */
-export function explain(error: unknown, what: "offer" | "voucher" = "offer"): string {
+export function explain(error: unknown, what: OfferKind = "offer"): string {
   if (error instanceof OfferProblem) return error.message
   if (!isRefusal(error)) return `The connection to Shopee failed before the ${what} was complete.`
   const at = error.message.indexOf(" - ")
@@ -37,4 +39,13 @@ export async function firstThatWorks(ways: (() => Promise<void>)[]): Promise<voi
     }
   }
   throw problem
+}
+
+/** Shopee can accept a request and still refuse an item in it. */
+export function refuseFailedItems(list: unknown): void {
+  const failed = (Array.isArray(list) ? (list as Record<string, unknown>[]) : []).find((item) => item.fail_error || item.fail_message)
+  if (failed) {
+    const code = String(failed.fail_error || "item_refused")
+    throw new ShopeeApiError(code, `Shopee API item: ${code} - ${String(failed.fail_message || code)}`)
+  }
 }

@@ -1,21 +1,16 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
-import { addDays, jakartaDate } from "./dates"
-import { isOpen, offerStatus, wasSeen, type ExtraOption, type OfferState, type OfferStatus } from "./extras"
+import { suggestBundle } from "./bundles"
+import type { BundleWithReach } from "./bundles-query"
+import { isOpen, offerStatus, type ExtraOption, type OfferState, type OfferStatus } from "./extras"
 import { toOption, type Extras } from "./extras-query"
-import { loadOrders, must, type DatedOrder } from "./load"
+import { must } from "./load"
 import type { Offers } from "./offers-query"
+import { loadReach, type ReachCompared } from "./reach-query"
 import {
-  countReach, suggestVoucher, type OpenExtra, type OpenGift, type OpenVoucher, type Reach, type RecentOrder, type Shown, type VoucherDraft,
+  suggestVoucher, type OpenBundle, type OpenExtra, type OpenGift, type OpenVoucher, type RecentOrder, type Shown, type VoucherDraft,
 } from "./vouchers"
-
-const DAY = 86_400_000
-const MINUTE = 60_000
-/** How far back the form looks for orders that already spend enough. */
-export const RECENT_DAYS = 90
-/** Fewer days say little about what buyers do. */
-const MIN_REACH_DAYS = 3
 
 export type SavedVoucher = Pick<VoucherDraft, "id" | "name" | "code" | "shown" | "percent" | "amount" | "minSpend" | "quantity"> & {
   /** Null for the whole shop. */
@@ -28,12 +23,15 @@ export type SavedVoucher = Pick<VoucherDraft, "id" | "name" | "code" | "shown" |
   message: string | null
   log: { id: number; at: string; who: string; what: string }[]
   /** Orders that reached the lowest spend while it ran, and in as many days before. Null when that says nothing. */
-  reach: { days: number; during: Reach; before: Reach } | null
+  reach: ReachCompared | null
 }
 export type Vouchers = {
   /** Newest first. */
   vouchers: SavedVoucher[]
   open: OpenVoucher[]
+  /** Newest first. Bundles are here because they are counted from the same orders. */
+  bundles: BundleWithReach[]
+  openBundles: OpenBundle[]
   /** Gift deals that can meet a voucher in one order. */
   gifts: OpenGift[]
   /** Checkout extras that can be in the same order. */
@@ -41,6 +39,7 @@ export type Vouchers = {
   /** Options without stock now. */
   soldOut: ExtraOption[]
   suggestion: ReturnType<typeof suggestVoucher>
+  bundleSuggestion: ReturnType<typeof suggestBundle>
   /** The orders of the last 90 days. */
   recent: RecentOrder[]
   /** The products of each listing, as orders name them. */
@@ -66,22 +65,6 @@ type Row = {
   stopped_at: string | null
 }
 type LogRow = { id: number; voucher_id: string | null; at: string; who: string; what: string }
-type Period = { from: string; to: string }
-
-const toRecent = (order: DatedOrder): RecentOrder => order.lines.map(({ sku, sellingPrice, quantity }) => ({ sku, amount: sellingPrice * quantity }))
-
-/** The whole days a voucher ran, and as many just before it started. Null when it ran too short or only for some buyers. */
-function reachPeriods(voucher: SavedVoucher, yesterday: string): { days: number; during: Period; before: Period } | null {
-  if (voucher.shown !== "everyone" || !wasSeen(voucher)) return null
-  const started = jakartaDate(new Date(voucher.startAt))
-  const from = jakartaDate(new Date(Date.parse(voucher.startAt) - 1)) < started ? started : addDays(started, 1)
-  // An end at 23:59 still makes a whole day.
-  const lastDay = addDays(jakartaDate(new Date(Date.parse(voucher.stoppedAt ?? voucher.endAt) + MINUTE)), -1)
-  const to = lastDay < yesterday ? lastDay : yesterday
-  const days = (Date.parse(to) - Date.parse(from)) / DAY + 1
-  if (days < MIN_REACH_DAYS) return null
-  return { days, during: { from, to }, before: { from: addDays(started, -days), to: addDays(started, -1) } }
-}
 
 async function loadSaved(supabase: SupabaseClient, now: Date): Promise<SavedVoucher[]> {
   const [rows, logRows] = await Promise.all([
@@ -115,23 +98,11 @@ async function loadSaved(supabase: SupabaseClient, now: Date): Promise<SavedVouc
   }))
 }
 
-/** Everything about vouchers, for the list and the form. */
-export async function loadVouchers(supabase: SupabaseClient, now: Date, { soldOut, stockBySku }: Offers, { catalog, offers }: Extras): Promise<Vouchers> {
-  const [saved, mapRows] = await Promise.all([
-    loadSaved(supabase, now),
-    fetchAllRows<{ item_id: number; sku: string | null }>(() =>
-      supabase.from("shopee_listing_map").select("item_id, sku").order("item_id").order("model_id")
-    ).then(must),
-  ])
-  const yesterday = addDays(jakartaDate(now), -1)
-  const recentFrom = addDays(yesterday, 1 - RECENT_DAYS)
-  const periods = saved.map((voucher) => reachPeriods(voucher, yesterday))
-  const ordersFrom = periods.reduce((from, period) => (period && period.before.from < from ? period.before.from : from), recentFrom)
-  const orders = await loadOrders(supabase, ordersFrom, yesterday, new Map())
-
-  const skus: Record<number, string[]> = {}
-  for (const { item_id, sku } of mapRows) if (sku) skus[item_id] = [...new Set([...(skus[item_id] ?? []), sku])]
-  const between = ({ from, to }: Period) => orders.filter((order) => order.date >= from && order.date <= to).map(toRecent)
+/** Everything about vouchers and bundles, for the lists and the forms. */
+export async function loadVouchers(supabase: SupabaseClient, now: Date, { soldOut, stockBySku }: Offers, extras: Extras): Promise<Vouchers> {
+  const { catalog, offers } = extras
+  const saved = await loadSaved(supabase, now)
+  const { recent, skus, compare } = await loadReach(supabase, now, [...saved, ...extras.bundles])
 
   const open = saved
     .filter((voucher) => isOpen(voucher.status))
@@ -143,14 +114,19 @@ export async function loadVouchers(supabase: SupabaseClient, now: Date, { soldOu
   const isBusy = open.some((voucher) => voucher.wholeShop || voucher.itemIds.some((itemId) => suggestion?.itemIds.includes(itemId)))
 
   return {
-    vouchers: saved.map((voucher, index) => {
-      const period = periods[index]
-      if (!period) return voucher
-      const covered = voucher.items && new Set(voucher.items.flatMap((item) => skus[item.itemId] ?? []))
-      const count = (when: Period) => countReach(between(when), covered, voucher.minSpend)
-      return { ...voucher, reach: { days: period.days, during: count(period.during), before: count(period.before) } }
-    }),
+    vouchers: saved.map((voucher) => ({
+      ...voucher,
+      // One that only some buyers could see says nothing about all orders.
+      reach: voucher.shown === "everyone" ? compare(voucher, { items: voucher.items, goal: voucher.minSpend, unit: "amount" }) : null,
+    })),
     open,
+    bundles: extras.bundles.map((bundle) => ({
+      ...bundle,
+      reach: compare(bundle, { items: bundle.items, goal: bundle.tiers[0].pieces, unit: "quantity" }),
+    })),
+    openBundles: extras.bundles
+      .filter((bundle) => isOpen(bundle.status))
+      .map(({ name, items, tiers, startAt, endAt }) => ({ name, itemIds: items.map((item) => item.itemId), tiers, startAt, endAt })),
     soldOut: soldOut.map((model) => toOption(model, "", stockBySku)),
     extras: openOffers
       .filter((offer) => offer.minSpend === null)
@@ -172,7 +148,8 @@ export async function loadVouchers(supabase: SupabaseClient, now: Date, { soldOu
         endAt: offer.endAt,
       })),
     suggestion: isBusy ? null : suggestion,
-    recent: between({ from: recentFrom, to: yesterday }),
+    bundleSuggestion: suggestBundle(catalog, new Set(extras.open.flatMap((offer) => offer.itemIds))),
+    recent,
     skus,
   }
 }

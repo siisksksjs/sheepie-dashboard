@@ -27,12 +27,18 @@ export type ShopeeOrderDetail = {
     item_name: string
     model_name: string
     model_quantity_purchased: number
+    /** Always 0 for a product in a bundle deal. */
     model_discounted_price: number
+    promotion_type?: string
   }[]
 }
 
-/** `order_selling_price` and `escrow_amount` from get_escrow_detail's `order_income`. */
-export type ShopeeEscrow = { sellingPrice: number; escrowAmount: number }
+/** A product bought in a bundle deal. `total` is what all its pieces cost together. */
+export type ShopeeBundleLine = { item_id: number; model_id: number; quantity: number; total: number }
+/** What get_escrow_detail says about an order. `sellingPrice` is after the shop's own discounts, bundles included. */
+export type ShopeeEscrow = { sellingPrice: number; escrowAmount: number; bundleLines: ShopeeBundleLine[] }
+
+export const BUNDLE_DEAL = "bundle_deal"
 
 export class ShopeeApiError extends Error {
   code: string
@@ -227,7 +233,8 @@ export function createShopeeClient(opts: {
       const path = "/api/v2/payment/get_escrow_detail"
       const json = await call("GET", path, tok, { params: { order_sn: orderSn } })
       const income = (json.response as { order_income?: Record<string, unknown> | null } | undefined)?.order_income
-      const sellingPrice = income?.order_selling_price
+      // The plain selling price is from before a bundle discount; without a bundle both are the same.
+      const sellingPrice = income?.order_discounted_price ?? income?.order_selling_price
       const escrowAmount = income?.escrow_amount
       if (
         typeof sellingPrice !== "number" ||
@@ -237,7 +244,19 @@ export function createShopeeClient(opts: {
       ) {
         throw new ShopeeApiError("http_malformed", `Shopee API ${path}: malformed escrow response`)
       }
-      return { sellingPrice, escrowAmount }
+      const items = Array.isArray(income?.items) ? (income.items as Record<string, unknown>[]) : []
+      return {
+        sellingPrice,
+        escrowAmount,
+        bundleLines: items
+          .filter((item) => item.activity_type === BUNDLE_DEAL)
+          .map((item) => ({
+            item_id: Number(item.item_id),
+            model_id: Number(item.model_id ?? 0),
+            quantity: Number(item.quantity_purchased),
+            total: Number(item.discounted_price),
+          })),
+      }
     },
   }
 }

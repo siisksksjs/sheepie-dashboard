@@ -144,9 +144,10 @@ export async function sendPaceAlerts(deps: AlertDeps): Promise<{ sent: string[] 
 const SENT = [
   { table: "shopee_extras_offers", key: "extras_unclear", what: "offer", risk: "a wrong price or gift" },
   { table: "shopee_vouchers", key: "voucher_unclear", what: "voucher", risk: "the wrong discount" },
+  { table: "shopee_bundles", key: "bundle_unclear", what: "bundle", risk: "the wrong discount" },
 ]
 
-/** Emails about offers and vouchers that may be half on Shopee, while someone can still stop them. */
+/** Emails about offers, vouchers and bundles that may be half on Shopee, while someone can still stop them. */
 export async function sendUnclearOffers(deps: AlertDeps): Promise<{ sent: string[] }> {
   const now = deps.now()
   const due = await Promise.all(

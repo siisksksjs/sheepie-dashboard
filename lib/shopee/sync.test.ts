@@ -150,6 +150,7 @@ function makeShopee(details: ShopeeOrderDetail[] = []) {
     getEscrowDetail: vi.fn<(auth: ShopeeAuth, orderSn: string) => Promise<ShopeeEscrow>>(async () => ({
       sellingPrice: 198000,
       escrowAmount: 158000,
+      bundleLines: [],
     })),
   }
   return shopee
@@ -746,6 +747,46 @@ describe("newly failed orders", () => {
   })
 })
 
+describe("an order with a bundle deal", () => {
+  const line = { item_id: 1, model_id: 10, item_name: "Sleep Mask", model_name: "Black", model_quantity_purchased: 2, model_discounted_price: 0, promotion_type: "bundle_deal" }
+  const income: ShopeeEscrow = { sellingPrice: 188100, escrowAmount: 150000, bundleLines: [{ item_id: 1, model_id: 10, quantity: 2, total: 188100 }] }
+
+  it("is saved with what the buyer paid, not for nothing, and asks Shopee once", async () => {
+    const { store, state } = makeStore(connection())
+    const shopee = makeShopee([detail("A", "PROCESSED", { item_list: [line] })])
+    shopee.getEscrowDetail.mockResolvedValue(income)
+    expect((await syncShopeeOrders(["A"], "push", deps(store, shopee))).created).toBe(1)
+    expect(store.applyOrder.mock.calls[0][0].lines).toEqual([{ sku: "SLP-001", pack_size: "single", quantity: 2, selling_price: 94050 }])
+    expect(state.channelFees.get("order-uuid")).toBe(38100)
+    expect(shopee.getEscrowDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits in the queue while Shopee has no price", async () => {
+    const { store } = makeStore(connection())
+    const shopee = makeShopee([detail("A", "PROCESSED", { item_list: [line] })])
+    shopee.getEscrowDetail.mockRejectedValue(new ShopeeApiError("http_502", "Shopee is down"))
+    expect((await syncShopeeOrders(["A"], "push", deps(store, shopee))).failedOrders).toEqual([{ orderSn: "A", reason: "error", message: "Shopee is down" }])
+    expect(store.applyOrder).not.toHaveBeenCalled()
+  })
+
+  it("moves on when it is saved already, even while Shopee has no price", async () => {
+    const { store, state } = makeStore(connection())
+    state.orders.set("A", { id: "order-uuid", status: "paid" })
+    const shopee = makeShopee([detail("A", "SHIPPED", { item_list: [line] })])
+    shopee.getEscrowDetail.mockRejectedValue(new ShopeeApiError("http_502", "Shopee is down"))
+    expect((await syncShopeeOrders(["A"], "push", deps(store, shopee))).failedOrders).toEqual([])
+    expect(store.applyOrder).toHaveBeenCalledTimes(1)
+  })
+
+  it("needs no price to be cancelled", async () => {
+    const { store } = makeStore(connection())
+    const shopee = makeShopee([detail("A", "CANCELLED", { item_list: [line] })])
+    await syncShopeeOrders(["A"], "push", deps(store, shopee))
+    expect(store.applyOrder).toHaveBeenCalledTimes(1)
+    expect(shopee.getEscrowDetail).not.toHaveBeenCalled()
+  })
+})
+
 describe("channel fees", () => {
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -754,7 +795,7 @@ describe("channel fees", () => {
   it("a created paid order gets Shopee's fees: selling price minus escrow", async () => {
     const { state, store } = makeStore(connection())
     const shopee = makeShopee([detail("A", "PROCESSED")])
-    shopee.getEscrowDetail.mockResolvedValue({ sellingPrice: 88000, escrowAmount: 70470 })
+    shopee.getEscrowDetail.mockResolvedValue({ sellingPrice: 88000, escrowAmount: 70470, bundleLines: [] })
 
     const summary = await syncShopeeOrders(["A"], "push", deps(store, shopee))
 
@@ -770,7 +811,7 @@ describe("channel fees", () => {
     state.channelFees.set("order-a", 162760)
     state.applyResult = () => ({ action: "updated", orderId: "order-a", ledgerEntries: 0 })
     const shopee = makeShopee([detail("A", "COMPLETED")])
-    shopee.getEscrowDetail.mockResolvedValue({ sellingPrice: 838000, escrowAmount: 671050 })
+    shopee.getEscrowDetail.mockResolvedValue({ sellingPrice: 838000, escrowAmount: 671050, bundleLines: [] })
 
     const summary = await syncShopeeOrders(["A"], "poll", deps(store, shopee))
 
@@ -786,7 +827,7 @@ describe("channel fees", () => {
     ] as const) {
       const { store } = makeStore(connection())
       const shopee = makeShopee([detail("A", "PROCESSED")])
-      shopee.getEscrowDetail.mockResolvedValue(escrow)
+      shopee.getEscrowDetail.mockResolvedValue({ ...escrow, bundleLines: [] })
 
       await syncShopeeOrders(["A"], "poll", deps(store, shopee))
 

@@ -13,6 +13,13 @@ export function parseRupiah(text: string): number {
   return Number(text.replace(/\D/g, ""))
 }
 
+/** A typed whole number; dots or commas only as thousands. Anything else, such as 7,5, is NaN rather than 75. */
+export function parseWhole(text: string): number {
+  const trimmed = text.trim()
+  if (trimmed === "") return 0
+  return /^\d{1,3}([.,]\d{3})+$|^\d+$/.test(trimmed) ? Number(trimmed.replace(/[.,]/g, "")) : NaN
+}
+
 /** A date and time field holds no time zone; here it is always Jakarta. Empty stays empty. */
 export function fromJakartaInput(value: string): string {
   const at = new Date(`${value}:00+07:00`)

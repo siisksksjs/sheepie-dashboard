@@ -6,16 +6,16 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { approveVoucherDraft } from "@/lib/actions/vouchers"
 import type { ExtrasCatalog } from "@/lib/grow/extras"
-import { parseRupiah } from "@/lib/grow/extras-form"
+import { quickStart } from "@/lib/grow/quick-dates"
 import {
-  checkVoucher, countReach, discountText, restockLoss, stackedExtraLoss, stackedLoss, voucherOrder, voucherStart, type Shown, type VoucherDraft,
+  checkVoucher, countReach, discountText, restockLoss, stackedBundleLoss, stackedExtraLoss, stackedLoss, voucherOrder, type Shown, type VoucherDraft,
 } from "@/lib/grow/vouchers"
 import { firstVoucher, type VoucherStart } from "@/lib/grow/vouchers-form"
 import type { Vouchers } from "@/lib/grow/vouchers-query"
 import { formatCurrency } from "@/lib/utils"
-import { GrowSection, Warning } from "./data-note"
+import { GrowSection } from "./data-note"
 import {
-  OfferDetails, OfferReview, ProductChecks, RupiahField, StackedLosses, useDraft, WorstOrderNote, type Soonest,
+  NumberField, OfferDetails, OfferReview, ProductChecks, RestockNote, RupiahField, StackedLosses, useDraft, WorstOrderNote, type Soonest,
 } from "./offer-fields"
 
 const SOONEST: Soonest = { label: "About 10 minutes after you approve", inDialog: "About 10 minutes from now", hours: 1 }
@@ -37,22 +37,22 @@ const SHOWN_TEXT: Record<Shown, { option: string; note: string; review: string }
   },
 }
 
-type Plans = Pick<Vouchers, "gifts" | "extras" | "soldOut" | "recent" | "skus">
+type Plans = Pick<Vouchers, "gifts" | "extras" | "openBundles" | "soldOut" | "recent" | "skus">
 
 /** What the voucher does to the profit, and who gets it without buying more. */
 function VoucherCheck({
-  draft, catalog, gifts, extras, soldOut, recent, skus, now,
+  draft, catalog, gifts, extras, openBundles, soldOut, recent, skus, now,
 }: { draft: VoucherDraft; catalog: ExtrasCatalog; now: string } & Plans) {
   const { wholeShop, itemIds, minSpend, amount, quantity } = draft
   const order = voucherOrder(draft, catalog)
   if (!order || amount === 0 || order.left < 0) return null
   const { orders, reached } = countReach(recent, wholeShop ? null : new Set(itemIds.flatMap((itemId) => skus[itemId] ?? [])), minSpend)
-  const running = { ...draft, start: voucherStart(draft.startAt, new Date(now)), end: new Date(draft.endAt) }
+  const running = { ...draft, start: quickStart(draft.startAt, new Date(now)), end: new Date(draft.endAt) }
   const losses = [
     ...gifts.map((gift) => ({ name: gift.name, loss: stackedLoss(running, gift, catalog) })),
     ...extras.map((offer) => ({ name: offer.name, loss: stackedExtraLoss(running, offer, catalog) })),
+    ...openBundles.map((bundle) => ({ name: bundle.name, loss: stackedBundleLoss(running, bundle, catalog) })),
   ].flatMap(({ name, loss }) => (loss ? { name, ...loss } : []))
-  const restock = restockLoss(draft, soldOut, catalog)
   return (
     <div className="num space-y-2 text-[14px]">
       <WorstOrderNote order={order} what="voucher" />
@@ -68,12 +68,7 @@ function VoucherCheck({
         </p>
       )}
       <StackedLosses losses={losses} />
-      {restock && (
-        <Warning>
-          Something here is sold out now. If you add stock while the voucher runs, {restock.basket} loses about{" "}
-          {formatCurrency(-restock.left)}.
-        </Warning>
-      )}
+      <RestockNote loss={restockLoss(draft, soldOut, catalog)} what="voucher" />
     </div>
   )
 }
@@ -108,7 +103,7 @@ export function VoucherForm({
         </div>
       </GrowSection>
 
-      <GrowSection title="Discount" note="An order can have one voucher from your shop. A gift or checkout extra can come on top.">
+      <GrowSection title="Discount" note="An order can have one voucher from your shop. A gift, checkout extra or bundle deal can come on top.">
         <div className="space-y-5">
           <div className="grid gap-5 sm:grid-cols-2">
             <div className="grid content-start gap-2">
@@ -130,17 +125,7 @@ export function VoucherForm({
               </Select>
             </div>
             {isPercent && (
-              <div className="grid content-start gap-2">
-                <Label htmlFor="discount-percent">Percentage</Label>
-                <Input
-                  id="discount-percent"
-                  className="num"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={draft.percent || ""}
-                  onChange={(event) => change({ percent: parseRupiah(event.target.value) })}
-                />
-              </div>
+              <NumberField id="discount-percent" label="Percentage" value={draft.percent ?? 0} onChange={(percent) => change({ percent })} />
             )}
             <RupiahField
               id="discount-amount"
@@ -186,18 +171,9 @@ export function VoucherForm({
             />
             <p className="text-[13px] text-muted-foreground">Shopee puts your shop’s letters in front. The full code is in the list once it is sent.</p>
           </div>
-          <div className="grid content-start gap-2">
-            <Label htmlFor="voucher-uses">How many times it can be used</Label>
-            <Input
-              id="voucher-uses"
-              className="num"
-              inputMode="numeric"
-              autoComplete="off"
-              value={draft.quantity || ""}
-              onChange={(event) => change({ quantity: parseRupiah(event.target.value) })}
-            />
-            <p className="text-[13px] text-muted-foreground">By all buyers together.</p>
-          </div>
+          <NumberField id="voucher-uses" label="How many times it can be used" value={draft.quantity} onChange={(quantity) => change({ quantity })}>
+            By all buyers together.
+          </NumberField>
         </div>
       </GrowSection>
 

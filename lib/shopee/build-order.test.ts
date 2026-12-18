@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ShopeeOrderDetail } from "./client"
-import { buildShopeeOrderPayload, jakartaDate, type ListingMap } from "./build-order"
+import { buildShopeeOrderPayload, jakartaDate, withBundlePrices, type ListingMap } from "./build-order"
 
 function item(
   overrides: Partial<ShopeeOrderDetail["item_list"][number]> = {}
@@ -87,5 +87,29 @@ describe("buildShopeeOrderPayload", () => {
         { sku: "Eye-001", pack_size: "single", quantity: 2, selling_price: 99000 },
       ])
     }
+  })
+})
+
+describe("withBundlePrices", () => {
+  const inBundle = (overrides: Partial<ShopeeOrderDetail["item_list"][number]> = {}) =>
+    item({ model_discounted_price: 0, promotion_type: "bundle_deal", ...overrides })
+  const sold = (item_id: number, quantity: number, total: number) => ({ item_id, model_id: 222, quantity, total })
+  const prices = (order: ShopeeOrderDetail) => order.item_list.map((line) => line.model_discounted_price)
+
+  it("gives the lines of a bundle their real price per piece, and leaves the others alone", () => {
+    // As in the shop's own bundle order: equal sets, and the rest at the normal price.
+    const order = detail([inBundle({ model_quantity_purchased: 3 }), inBundle({ model_quantity_purchased: 3 }), item({ model_quantity_purchased: 62 })])
+    expect(prices(withBundlePrices(order, [sold(111, 3, 238_000), sold(111, 3, 237_000)]))).toEqual([475_000 / 6, 475_000 / 6, 218_000])
+  })
+
+  it("keeps products apart", () => {
+    const order = detail([inBundle({ item_id: 999 }), inBundle()])
+    expect(prices(withBundlePrices(order, [sold(111, 1, 207_100), sold(999, 1, 83_600)]))).toEqual([83_600, 207_100])
+  })
+
+  it("fails instead of guessing when a price is missing", () => {
+    expect(() => withBundlePrices(detail([inBundle()]), [])).toThrow("without the price of a bundle")
+    expect(() => withBundlePrices(detail([inBundle()]), [sold(999, 1, 207_100)])).toThrow("without the price of a bundle")
+    expect(() => withBundlePrices(detail([inBundle()]), [sold(111, 1, 0)])).toThrow("without the price of a bundle")
   })
 })

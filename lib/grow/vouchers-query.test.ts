@@ -25,6 +25,11 @@ const order = (id: string, order_date: string, lines: [string, number][]) => ({
   order_line_items: lines.map(([sku, selling_price]) => ({ sku, quantity: 1, pack_size: "single", selling_price, cost_per_unit_snapshot: null })),
 })
 
+const bundle = (extra: Record<string, unknown> = {}) => ({
+  id: "b1", name: "Buy more", items: [{ itemId: 20, label: "Mask" }, { itemId: 30, label: "Plug" }], tiers: [{ pieces: 2, percent: 5 }, { pieces: 3, percent: 10 }],
+  max_sets: 10, start_at: "2026-12-13T03:00:00Z", end_at: "2026-12-31T16:59:00Z", state: "live", message: null, created_at: "2026-12-13T02:50:00Z", stopped_at: null, ...extra,
+})
+
 async function load(overrides: Record<string, Record<string, unknown>[]> = {}) {
   const supabase = fakeSupabase({
     products: [
@@ -37,7 +42,7 @@ async function load(overrides: Record<string, Record<string, unknown>[]> = {}) {
     ],
     shopee_model_prices: [price(20, 218_000), price(30, 88_000)],
     bundle_compositions: [], grow_settings: [], shopee_discounts: [], shopee_ad_campaigns: [], shopee_ad_daily: [], stock_on_hand: [],
-    shopee_extras_offers: [], shopee_extras_log: [], shopee_extras_sales: [], shopee_vouchers: [], orders: [],
+    shopee_extras_offers: [], shopee_extras_log: [], shopee_extras_sales: [], shopee_vouchers: [], shopee_bundles: [], orders: [],
     ...overrides,
   }) as unknown as SupabaseClient
   const offers = await loadOffers(supabase, NOW)
@@ -74,7 +79,7 @@ describe("loadVouchers", () => {
     const { vouchers, recent } = await load({ shopee_vouchers: [voucher()], orders })
     expect(vouchers[0].reach).toEqual({ days: 3, during: { orders: 2, reached: 1 }, before: { orders: 1, reached: 0 } })
     expect(recent).toHaveLength(6)
-    expect(recent[0]).toEqual([{ sku: "Lumi", amount: 218_000 }, { sku: "Calmi", amount: 88_000 }])
+    expect(recent[0]).toEqual([{ sku: "Lumi", amount: 218_000, quantity: 1 }, { sku: "Calmi", amount: 88_000, quantity: 1 }])
   })
 
   it.each([
@@ -122,5 +127,41 @@ describe("loadVouchers", () => {
     })
     expect(skus[20]).toEqual(["Lumi", "Calmi"])
     expect(soldOut).toEqual([expect.objectContaining({ itemId: 20, label: "Plug", price: 90_000, cost: 10_000 })])
+  })
+})
+
+describe("bundles", () => {
+  it("lists them newest first with their history, and the open ones for the voucher form", async () => {
+    const { bundles, openBundles } = await load({
+      shopee_bundles: [bundle(), bundle({ id: "b2", name: "Old", state: "stopped", created_at: "2026-12-14T00:00:00Z", stopped_at: "2026-12-14T01:00:00Z" })],
+      shopee_extras_log: [
+        { id: 1, offer_id: null, bundle_id: "b1", at: "2026-12-13T02:50:00Z", who: "a@example.com", what: "Approved" },
+        { id: 2, offer_id: "o1", bundle_id: null, at: "2026-12-13T02:50:00Z", who: "a@example.com", what: "Approved" },
+      ],
+    })
+    expect(bundles.map((row) => [row.id, row.status])).toEqual([["b2", "stopped"], ["b1", "running"]])
+    expect(bundles[1]).toMatchObject({ name: "Buy more", maxSets: 10, log: [{ id: 1, who: "a@example.com", what: "Approved" }] })
+    expect(openBundles).toEqual([
+      { name: "Buy more", itemIds: [20, 30], tiers: [{ pieces: 2, percent: 5 }, { pieces: 3, percent: 10 }], startAt: "2026-12-13T03:00:00Z", endAt: "2026-12-31T16:59:00Z" },
+    ])
+  })
+
+  it("compares the orders with enough pieces with the same number of days before", async () => {
+    const many = (id: string, date: string, quantity: number) => {
+      const made = order(id, date, [["Calmi", 88_000]])
+      return { ...made, order_line_items: [{ ...made.order_line_items[0], quantity }] }
+    }
+    const orders = [many("a", "2026-12-14", 2), many("b", "2026-12-15", 1), many("c", "2026-12-11", 1), order("d", "2026-12-16", [["Calmi", 79_200], ["Lumi", 196_200]])]
+    expect((await load({ shopee_bundles: [bundle()], orders })).bundles[0].reach).toEqual({
+      days: 3, during: { orders: 3, reached: 2 }, before: { orders: 1, reached: 0 },
+    })
+    expect((await load({ shopee_bundles: [bundle({ state: "failed" })], orders })).bundles[0].reach).toBeNull()
+  })
+
+  it("keeps its products away from the other deals, and suggests only free ones", async () => {
+    const tiers = [{ pieces: 2, percent: 5 }, { pieces: 3, percent: 10 }]
+    expect((await load()).bundleSuggestion).toEqual({ itemIds: [30, 20], tiers })
+    expect((await load({ shopee_bundles: [bundle({ items: [{ itemId: 20, label: "Mask" }] })] })).bundleSuggestion).toEqual({ itemIds: [30], tiers })
+    expect((await load({ shopee_bundles: [bundle()] })).bundleSuggestion).toBeNull()
   })
 })

@@ -31,6 +31,7 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     grow_settings: [],
     shopee_insight_runs: okRuns(TODAY),
     shopee_vouchers: [],
+    shopee_bundles: [],
     grow_alerts: [],
     ...overrides,
   }
@@ -311,5 +312,11 @@ describe("sendUnclearOffers", () => {
     expect(await sendUnclearOffers(deps)).toEqual({ sent: ["voucher_unclear:v"] })
     expect(emails[0].subject).toBe("Sheepie: check the voucher Offer <v> in Shopee")
     expect(emails[0].html).toContain("with the wrong discount")
+  })
+
+  it("emails about bundles too", async () => {
+    const { deps, emails } = setup({ shopee_extras_offers: [], shopee_bundles: [offer("b"), offer("fine", { state: "live" })] })
+    expect(await sendUnclearOffers(deps)).toEqual({ sent: ["bundle_unclear:b"] })
+    expect(emails[0].subject).toBe("Sheepie: check the bundle Offer <b> in Shopee")
   })
 })

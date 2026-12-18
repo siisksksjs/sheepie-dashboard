@@ -21,6 +21,25 @@ function commonStep(prices: number[]): number {
   return Math.max(MIN_MONEY_STEP, prices.reduce(divide))
 }
 
+/** What the ad costs that brought an order of this product, or null when that is unknown. */
+export function adCostOf({ withAds, cost }: Good, { feeRate, packagingCost }: Pick<ExtrasCatalog, "feeRate" | "packagingCost">): number | null {
+  return withAds === null || cost === null ? null : Math.max(0, withAds * (1 - feeRate) - cost - packagingCost)
+}
+
+/** "1 x Mask and 2 x Plug", the dearest first. */
+export function basketText(goods: Good[]): string {
+  const units = new Map<string, { count: number; price: number }>()
+  for (const { label, price } of goods) units.set(label, { count: (units.get(label)?.count ?? 0) + 1, price })
+  return [...units]
+    .sort(([, a], [, b]) => b.price - a.price)
+    .map(([label, { count }]) => `${count} x ${label}`)
+    .join(" and ")
+}
+
+/** The result when it is a loss. */
+export const onlyLoss = (order: BasketResult | null): BasketResult | null =>
+  order && order.left < 0 ? { basket: order.basket, left: order.left } : null
+
 /**
  * The order of at least `minSpend` that earns the least, also as a mix of
  * products. Null when a cost is unknown. `gift` is what a free product costs.
@@ -51,7 +70,7 @@ export function worstOrder(
   const earnOf = (good: Good) => good.price * keep - good.cost!
   const sizes = goods.map(sizeOf)
   const earns = goods.map(earnOf)
-  const adCosts = goods.map(({ withAds, cost }) => (withAds === null ? null : Math.max(0, withAds * keep - cost! - packagingCost)))
+  const adCosts = goods.map((good) => adCostOf(good, { feeRate, packagingCost }))
 
   // least[n] is the least that products worth exactly n steps can earn, and last[n] one of those products.
   const goal = Math.ceil(minSpend / step)
@@ -87,15 +106,9 @@ export function worstOrder(
       }
     }
     if (!worst) return null
-    const units = new Map<string, { count: number; price: number }>()
-    const add = ({ label, price }: Good) => units.set(label, { count: (units.get(label)?.count ?? 0) + 1, price })
-    if (worst.start.good.price > 0) add(worst.start.good)
-    for (let rest = worst.n - worst.start.size; rest > 0; rest -= sizes[last[rest]]) add(goods[last[rest]])
-    const basket = [...units]
-      .sort(([, a], [, b]) => b.price - a.price)
-      .map(([label, { count }]) => `${count} x ${label}`)
-      .join(" and ")
-    return { basket, left: Math.round(worst.left) }
+    const basket = worst.start.good.price > 0 ? [worst.start.good] : []
+    for (let rest = worst.n - worst.start.size; rest > 0; rest -= sizes[last[rest]]) basket.push(goods[last[rest]])
+    return { basket: basketText(basket), left: Math.round(worst.left) }
   }
 
   const worst = find(starts)

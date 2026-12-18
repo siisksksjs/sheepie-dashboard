@@ -181,6 +181,25 @@ describe("getOrderDetails", () => {
 })
 
 describe("getEscrowDetail", () => {
+  it("takes the bundle discount off the selling price, and says what each bundle line cost", async () => {
+    const line = (activity_type: string, quantity_purchased: number, discounted_price: number) =>
+      ({ item_id: 7, model_id: 8, activity_type, quantity_purchased, discounted_price, selling_price: 88000 * quantity_purchased })
+    const fetchImpl = (async () =>
+      Response.json({
+        response: {
+          order_income: {
+            order_selling_price: 264000, order_discounted_price: 255200, escrow_amount: 204160,
+            items: [line("bundle_deal", 2, 167200), line("", 1, 88000)],
+          },
+        },
+      })) as typeof fetch
+    expect(await makeClient(fetchImpl).getEscrowDetail(auth, "SN1")).toEqual({
+      sellingPrice: 255200,
+      escrowAmount: 204160,
+      bundleLines: [{ item_id: 7, model_id: 8, quantity: 2, total: 167200 }],
+    })
+  })
+
   it("makes a shop-level signed GET for one order and parses the income numbers", async () => {
     const { calls, fetchImpl } = fakeFetch(() => ({
       error: "",
@@ -189,7 +208,7 @@ describe("getEscrowDetail", () => {
 
     const result = await makeClient(fetchImpl).getEscrowDetail(auth, "SN1")
 
-    expect(result).toEqual({ sellingPrice: 838000, escrowAmount: 675240 })
+    expect(result).toEqual({ sellingPrice: 838000, escrowAmount: 675240, bundleLines: [] })
     expect(calls).toHaveLength(1)
     const { url, init } = calls[0]
     expect(url.pathname).toBe("/api/v2/payment/get_escrow_detail")

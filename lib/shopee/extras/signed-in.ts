@@ -4,11 +4,12 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { revalidatePath } from "next/cache"
 
 import { createClient } from "@/lib/supabase/server"
+import type { OfferKind } from "../problems"
 import type { ServiceResult } from "./service"
 
 /** Runs `work` for a signed-in user and keeps technical errors off the screen. */
 export async function signedIn(
-  what: "offer" | "voucher",
+  what: OfferKind,
   work: (who: string, supabase: SupabaseClient) => Promise<ServiceResult>
 ): Promise<ServiceResult> {
   const supabase = await createClient()

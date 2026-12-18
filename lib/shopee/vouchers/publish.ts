@@ -1,14 +1,10 @@
-import { explain, firstThatWorks, isRefusal, logProblem, OfferProblem } from "../problems"
-import type { OpenShopeeVoucher, VoucherClient, VoucherRead, VoucherTerms } from "./client"
+import { OfferProblem } from "../problems"
+import { second, send, stop, type Remote } from "../send"
+import type { VoucherClient, VoucherRead, VoucherTerms } from "./client"
 
-/**
- * failed: nothing is left on Shopee. unclear: something may be, so a person
- * has to look or press Stop. `code` is what buyers type, once Shopee said it.
- */
-export type SendResult = { state: "live" | "failed" | "unclear"; voucherId: number | null; code: string | null; message: string | null }
+/** `code` is what buyers type, once Shopee said it. See `SendResult` for the states. */
+export type VoucherResult = { state: "live" | "failed" | "unclear"; voucherId: number | null; code: string | null; message: string | null }
 type Deps = { client: VoucherClient; takenIds: () => Promise<Set<number>> }
-
-const second = (date: Date) => Math.floor(date.getTime() / 1000)
 
 function difference(terms: VoucherTerms, saved: VoucherRead): string | null {
   if (second(saved.start) !== second(terms.start) || second(saved.end) !== second(terms.end)) return "the dates"
@@ -20,74 +16,37 @@ function difference(terms: VoucherTerms, saved: VoucherRead): string | null {
   return items(saved.itemIds) === items(terms.itemIds) ? null : "the products"
 }
 
-/** Deleted before it starts, ended after. Trying both covers one that starts right now. */
-function takeOff(voucherId: number, started: boolean, client: VoucherClient): Promise<void> {
-  const ways = [() => client.remove(voucherId), () => client.end(voucherId)]
-  return firstThatWorks(started ? ways.reverse() : ways)
-}
+const remoteOf = (client: VoucherClient): Remote => ({
+  listOpen: async () => (await client.listOpen()).map(({ voucherId, name, start }) => ({ id: voucherId, name, start })),
+  end: client.end,
+  remove: client.remove,
+})
 
-/** The voucher whose ID was never saved. Those of other saved vouchers are not candidates. */
-async function find({ name, start }: Pick<VoucherTerms, "name" | "start">, client: VoucherClient, taken: ReadonlySet<number>): Promise<number | null> {
-  const isSame = (voucher: OpenShopeeVoucher) => voucher.name === name && second(voucher.start) === second(start)
-  return (await client.listOpen()).find((voucher) => !taken.has(voucher.voucherId) && isSame(voucher))?.voucherId ?? null
-}
-
-/**
- * Puts a voucher on Shopee and reads it back. One that is not exactly as
- * approved is taken off again. `onCreated` must save the ID, so the voucher
- * can still be found if this is cut off.
- */
+/** Puts a voucher on Shopee and reads it back. One that is not exactly as approved is taken off again. */
 export async function publishVoucher(
   terms: VoucherTerms,
   { client, takenIds, onCreated }: Deps & { onCreated: (voucherId: number) => Promise<void> }
-): Promise<SendResult> {
-  const failed = (message: string): SendResult => ({ state: "failed", voucherId: null, code: null, message })
-  let before: OpenShopeeVoucher[]
-  try {
-    before = await client.listOpen()
-  } catch (error) {
-    logProblem("Voucher, checking open vouchers", error)
-    return failed(explain(error, "voucher"))
-  }
-
-  let voucherId: number | null = null
-  try {
-    voucherId = await client.create(terms)
-    await onCreated(voucherId)
-    const saved = await client.read(voucherId)
-    const changed = difference(terms, saved)
-    if (changed) throw new OfferProblem(`Shopee did not save ${changed} as approved, so the voucher was taken off again.`)
-    return { state: "live", voucherId, code: saved.code || null, message: null }
-  } catch (error) {
-    logProblem(voucherId === null ? "Voucher, making it" : "Voucher, checking it", error)
-    const message = explain(error, "voucher")
-    if (voucherId === null && isRefusal(error)) return failed(message)
-    try {
-      // Without an answer, the voucher may still have been made.
-      voucherId ??= await find(terms, client, new Set([...before.map((voucher) => voucher.voucherId), ...(await takenIds())]))
-      if (voucherId === null) throw error
-      await takeOff(voucherId, false, client)
-      return failed(message)
-    } catch {
-      // A voucher can show up late, and works as soon as it does.
-      // Never "failed" here: that would drop the Stop button of a voucher that may start.
-      return { state: "unclear", voucherId, code: null, message: `${message} It may still be on Shopee.` }
-    }
-  }
+): Promise<VoucherResult> {
+  let code: string | null = null
+  const { state, id, message } = await send("voucher", terms, {
+    remote: remoteOf(client),
+    takenIds,
+    onCreated,
+    create: () => client.create(terms),
+    complete: async (voucherId) => {
+      const saved = await client.read(voucherId)
+      const changed = difference(terms, saved)
+      if (changed) throw new OfferProblem(`Shopee did not save ${changed} as approved, so the voucher was taken off again.`)
+      code = saved.code || null
+    },
+  })
+  return { state, voucherId: id, code, message }
 }
 
 /** Resolves when the voucher is off Shopee. False when Shopee does not show it, so it was never made or comes late. */
-export async function stopVoucher(
-  voucher: { voucherId: number | null; name: string; start: Date },
-  { client, takenIds, now }: Deps & { now: () => Date }
+export function stopVoucher(
+  { voucherId, name, start }: { voucherId: number | null; name: string; start: Date },
+  { client, ...deps }: Deps & { now: () => Date }
 ): Promise<boolean> {
-  const voucherId = voucher.voucherId ?? (await find(voucher, client, await takenIds()))
-  if (voucherId === null) return false
-  try {
-    await takeOff(voucherId, voucher.start <= now(), client)
-  } catch (problem) {
-    // Someone may have ended it in Seller Centre already.
-    if ((await client.listOpen()).some((open) => open.voucherId === voucherId)) throw problem
-  }
-  return true
+  return stop({ id: voucherId, name, start }, { remote: remoteOf(client), ...deps })
 }

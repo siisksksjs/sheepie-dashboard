@@ -63,7 +63,7 @@ export type Draft = {
   startAt: string | null
   endAt: string
 }
-/** Another add-on or gift deal, from the dashboard or from Seller Centre. */
+/** Another add-on, gift or bundle deal. It keeps its products busy. */
 export type OpenOffer = { name: string; itemIds: number[]; startAt: string; endAt: string }
 
 export type OfferState = "sending" | "live" | "stopped" | "failed" | "unclear"
@@ -148,10 +148,24 @@ function checkGift(draft: Pick<Draft, "mainItemIds" | "extras" | "minSpend">, ca
   ]
 }
 
+/** Products that another add-on, gift or bundle deal has in the same period. */
+export function checkFree(itemIds: ReadonlySet<number>, { start, end }: { start: Date; end: Date }, open: OpenOffer[], catalog: ExtrasCatalog): string[] {
+  return open.flatMap((other) => {
+    if (Date.parse(other.startAt) >= end.getTime() || Date.parse(other.endAt) <= start.getTime()) return []
+    const shared = other.itemIds.find((id) => itemIds.has(id))
+    if (shared === undefined) return []
+    return [
+      `${listingName(shared, catalog)} is already in "${other.name}" until ${formatMoment(other.endAt)}. ` +
+        "Shopee allows a product in one add-on, gift or bundle deal at a time.",
+    ]
+  })
+}
+
+const listingName = (itemId: number, catalog: ExtrasCatalog) => catalog.listings.find((row) => row.itemId === itemId)?.label ?? "This product"
+
 /** Everything that stops an offer from being sent. The form and the server both use it. */
 export function checkDraft(draft: Draft, catalog: ExtrasCatalog, open: OpenOffer[], now: Date): string[] {
   const errors: string[] = []
-  const listingName = (itemId: number) => catalog.listings.find((row) => row.itemId === itemId)?.label ?? "This product"
 
   if (!draft.name.trim()) errors.push("Give the offer a name.")
   else if (draft.name.length > NAME_MAX) errors.push(`Shopee allows ${NAME_MAX} letters in a name. This one has ${draft.name.length}.`)
@@ -172,7 +186,7 @@ export function checkDraft(draft: Draft, catalog: ExtrasCatalog, open: OpenOffer
     if (error) errors.push(error)
   }
   const both = draft.mainItemIds.find((id) => draft.extras.some((extra) => extra.itemId === id))
-  if (both !== undefined) errors.push(`${listingName(both)} cannot be a main product and ${isGift ? "a gift" : "an extra"} in the same offer.`)
+  if (both !== undefined) errors.push(`${listingName(both, catalog)} cannot be a main product and ${isGift ? "a gift" : "an extra"} in the same offer.`)
 
   if (isGift) {
     errors.push(...checkGift(draft, catalog))
@@ -187,16 +201,7 @@ export function checkDraft(draft: Draft, catalog: ExtrasCatalog, open: OpenOffer
   else if (end > start + MAX_DAYS * DAY) errors.push("Shopee allows at most 6 months.")
 
   const items = new Set([...draft.mainItemIds, ...draft.extras.map((extra) => extra.itemId)])
-  for (const other of open) {
-    if (Date.parse(other.startAt) >= end || Date.parse(other.endAt) <= start) continue
-    const shared = other.itemIds.find((id) => items.has(id))
-    if (shared === undefined) continue
-    errors.push(
-      `${listingName(shared)} is already in "${other.name}" until ${formatMoment(other.endAt)}. ` +
-        "Shopee allows a product in one add-on or gift deal at a time."
-    )
-  }
-  return errors
+  return [...errors, ...checkFree(items, { start: new Date(start), end: new Date(end) }, open, catalog)]
 }
 
 /** What an extra leaves after Shopee's fee and its own cost. The order's ad is already paid for. */

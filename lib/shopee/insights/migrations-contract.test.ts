@@ -104,3 +104,14 @@ describe("shopee vouchers migration", () => {
     expect(sql).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]* TO authenticated/)
   })
 })
+
+describe("shopee bundles migration", () => {
+  it("is readable by signed-in users and changed only by the server", async () => {
+    const sql = await readFile("supabase/migrations/20261217000200_add_shopee_bundles.sql", "utf8")
+    expect(sql).toContain("ALTER TABLE shopee_bundles ENABLE ROW LEVEL SECURITY")
+    expect(sql).toContain("REVOKE ALL ON shopee_bundles FROM PUBLIC, anon, authenticated")
+    expect(sql).toContain("GRANT ALL ON shopee_bundles TO service_role")
+    expect(sql).toContain("GRANT SELECT ON shopee_bundles TO authenticated")
+    expect(sql).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]* TO authenticated/)
+  })
+})

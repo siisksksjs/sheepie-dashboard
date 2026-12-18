@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import type { ExtraOption, ExtrasCatalog } from "./extras"
 import {
-  checkVoucher, countReach, discountAt, parseVoucher, restockLoss, stackedExtraLoss, stackedLoss, suggestVoucher, voucherOrder,
-  type OpenExtra, type OpenGift, type VoucherDraft,
+  checkVoucher, countReach, discountAt, parseVoucher, restockLoss, stackedBundleLoss, stackedExtraLoss, stackedLoss, suggestVoucher, voucherOrder,
+  type OpenBundle, type OpenExtra, type OpenGift, type VoucherDraft,
 } from "./vouchers"
 
 const NOW = new Date("2026-12-17T03:00:00Z")
@@ -185,6 +185,38 @@ describe("stackedExtraLoss", () => {
   })
 })
 
+describe("stackedBundleLoss", () => {
+  const shop: ExtrasCatalog = {
+    feeRate: 0.2, packagingCost: 0,
+    listings: [{ itemId: 1, label: "A", price: 100_000, hasUnlinked: false }, { itemId: 2, label: "B", price: 400_000, hasUnlinked: false }],
+    options: [option(1, 1, "A", 100_000, 60_000), option(2, 2, "B", 400_000, 100_000)],
+  }
+  const voucher = { ...draft({ itemIds: [1], amount: 40_000, minSpend: 300_000 }), start: new Date("2026-12-17T04:00:00Z"), end: new Date("2026-12-31T00:00:00Z") }
+  const bundle: OpenBundle = {
+    name: "Buy more", itemIds: [1], tiers: [{ pieces: 2, percent: 5 }, { pieces: 3, percent: 10 }], startAt: "2026-12-18T00:00:00Z", endAt: "2026-12-30T00:00:00Z",
+  }
+
+  it("finds the loss when the bundle price and the voucher are used together", () => {
+    expect(voucherOrder(voucher, shop)!.left).toBe(28_000)
+    // 3 x (90,000 x 0.8 - 60,000) - 40,000 x 0.8 = 4,000, so a little more voucher loses money.
+    expect(stackedBundleLoss(voucher, bundle, shop)).toBeNull()
+    expect(stackedBundleLoss({ ...voucher, amount: 50_000 }, bundle, shop)).toEqual({ basket: "3 x A at 10% off", left: -4_000 })
+  })
+  it("also counts an order that reached the lowest spend before the bundle discount", () => {
+    const loss = stackedBundleLoss({ ...voucher, amount: 50_000 }, { ...bundle, tiers: [{ pieces: 3, percent: 12 }] }, shop)
+    expect(loss).toEqual({ basket: "3 x A at 12% off", left: 3 * (88_000 * 0.8 - 60_000) - 40_000 })
+  })
+  it("needs the pieces of the step", () => {
+    // One B at half price with this voucher would lose money, two do not.
+    const deep = { ...bundle, itemIds: [2], tiers: [{ pieces: 2, percent: 50 }] }
+    expect(stackedBundleLoss({ ...voucher, itemIds: [2], amount: 120_000, minSpend: 150_000 }, deep, shop)).toBeNull()
+  })
+  it("says nothing at another time or for other products", () => {
+    expect(stackedBundleLoss({ ...voucher, amount: 50_000 }, { ...bundle, startAt: "2027-01-01T00:00:00Z", endAt: "2027-01-02T00:00:00Z" }, shop)).toBeNull()
+    expect(stackedBundleLoss({ ...voucher, amount: 50_000 }, { ...bundle, itemIds: [2] }, shop)).toBeNull()
+  })
+})
+
 describe("restockLoss", () => {
   it("warns about an option that is sold out now", () => {
     const thin = option(20, 9, "Old mask", 300_000, 210_000)
@@ -197,10 +229,10 @@ describe("restockLoss", () => {
 
 describe("countReach", () => {
   const orders = [
-    [{ sku: "Mask", amount: 218_000 }, { sku: "Plug", amount: 88_000 }],
-    [{ sku: "Mask", amount: 218_000 }, { sku: "Pillow", amount: 838_000 }],
-    [{ sku: "Pillow", amount: 838_000 }],
-    [{ sku: "Plug", amount: 0 }],
+    [{ sku: "Mask", amount: 218_000, quantity: 1 }, { sku: "Plug", amount: 88_000, quantity: 1 }],
+    [{ sku: "Mask", amount: 218_000, quantity: 1 }, { sku: "Pillow", amount: 838_000, quantity: 1 }],
+    [{ sku: "Pillow", amount: 838_000, quantity: 1 }],
+    [{ sku: "Plug", amount: 0, quantity: 1 }],
   ]
   it("counts only what the voucher is for", () => {
     expect(countReach(orders, new Set(["Mask", "Plug"]), 300_000)).toEqual({ orders: 2, reached: 1 })

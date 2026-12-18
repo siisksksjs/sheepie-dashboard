@@ -1,8 +1,9 @@
 import { triggerNotificationSender } from "@/lib/notifications/trigger-sender"
-import { buildShopeeOrderPayload, type ListingMap } from "./build-order"
+import { buildShopeeOrderPayload, isInBundle, withBundlePrices, type ListingMap } from "./build-order"
 import {
   ShopeeApiError,
   type ShopeeAuth,
+  type ShopeeEscrow,
   type ShopeeOrderDetail,
   type ShopeeTokens,
   type createShopeeClient,
@@ -136,7 +137,7 @@ async function syncOne(
     return { kind: "queued" }
   }
 
-  const built = buildShopeeOrderPayload(detail, action.status, listingMap)
+  let built = buildShopeeOrderPayload(detail, action.status, listingMap)
   if (built.kind === "unmapped") {
     const { opened } = await store.queue(sn, "unmapped_item", { items: built.items })
     if (!opened) return { kind: "queued" }
@@ -144,10 +145,19 @@ async function syncOne(
     return { kind: "queued", failed: { orderSn: sn, reason: "unmapped_item", items } }
   }
 
+  let escrow: ShopeeEscrow | undefined
+  // Lines are only written when an order is first saved, so a saved one needs no prices.
+  if (action.status !== "cancelled" && detail.item_list.some(isInBundle) && !(await store.findOrder(sn))) {
+    // Without these prices the order would be saved for nothing, so a failure sends it to the retry queue.
+    escrow = await deps.shopee.getEscrowDetail(authOf(conn), sn)
+    const priced = buildShopeeOrderPayload(withBundlePrices(detail, escrow.bundleLines), action.status, listingMap)
+    if (priced.kind === "ok") built = priced
+  }
+
   const result = await store.applyOrder(built.payload, via)
   const changed = result.action === "created" || result.action === "updated"
   if (changed && result.orderId && action.status !== "cancelled") {
-    await refreshChannelFees(sn, result.orderId, conn, deps)
+    await refreshChannelFees(sn, result.orderId, conn, deps, escrow)
   }
   return { kind: "applied", result }
 }
@@ -157,9 +167,15 @@ async function syncOne(
  * COMPLETED, final after (each status change refreshes it). Never throws: a
  * failed lookup leaves the fees as they are until the order's next status change.
  */
-async function refreshChannelFees(sn: string, orderId: string, conn: ReadyConnection, deps: SyncDeps): Promise<void> {
+async function refreshChannelFees(
+  sn: string,
+  orderId: string,
+  conn: ReadyConnection,
+  deps: SyncDeps,
+  known?: ShopeeEscrow
+): Promise<void> {
   try {
-    const { sellingPrice, escrowAmount } = await deps.shopee.getEscrowDetail(authOf(conn), sn)
+    const { sellingPrice, escrowAmount } = known ?? await deps.shopee.getEscrowDetail(authOf(conn), sn)
     await deps.store.setChannelFees(orderId, Math.max(0, Math.round(sellingPrice - escrowAmount)))
   } catch (error) {
     console.warn(`Shopee sync: could not update channel fees for order ${sn}: ${errorMessage(error)}`)

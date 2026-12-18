@@ -2,19 +2,16 @@ import Link from "next/link"
 
 import { Button } from "@/components/ui/button"
 import { wasSeen, type ExtrasCatalog } from "@/lib/grow/extras"
-import { formatPercent } from "@/lib/grow/format"
 import type { Freshness } from "@/lib/grow/queries"
 import { discountText, type Shown } from "@/lib/grow/vouchers"
 import type { SavedVoucher, Vouchers } from "@/lib/grow/vouchers-query"
 import { formatCurrency } from "@/lib/utils"
 import { DataNote, Empty, GrowSection, Warning } from "./data-note"
-import { canStop, History, StatusTag, whenText } from "./offer-parts"
+import { canStop, History, ReachLine, StatusTag, whenText } from "./offer-parts"
 import { StopOffer } from "./stop-offer"
 
 const NEW_VOUCHER = "/grow/vouchers/new"
 const SHOWN_TEXT: Record<Shown, string> = { everyone: "everyone sees it", code: "hidden, only with the code", live: "only in your live" }
-
-const share = ({ orders, reached }: { orders: number; reached: number }) => (orders === 0 ? "no orders" : `${formatPercent(reached / orders)} of ${orders} orders`)
 
 function Result({ voucher, countedAt }: { voucher: SavedVoucher; countedAt: string | null }) {
   const { used, quantity, amount, minSpend, reach } = voucher
@@ -28,12 +25,7 @@ function Result({ voucher, countedAt }: { voucher: SavedVoucher; countedAt: stri
         Used <strong>{used.toLocaleString("id-ID")}</strong> of {quantity.toLocaleString("id-ID")} times
         {used > 0 && <>, at most {formatCurrency(used * amount)} off</>}
       </p>
-      {reach && (
-        <p>
-          Orders from {formatCurrency(minSpend)}: <strong>{share(reach.during)}</strong> in {reach.days} whole days,{" "}
-          {share(reach.before)} in the {reach.days} days before
-        </p>
-      )}
+      {reach && <ReachLine label={`Orders from ${formatCurrency(minSpend)}`} reach={reach} />}
     </div>
   )
 }

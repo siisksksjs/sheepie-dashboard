@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { firstDraft, firstGift, fromJakartaInput, parseRupiah, startFrom, toJakartaInput } from "./extras-form"
+import { firstDraft, firstGift, fromJakartaInput, parseRupiah, parseWhole, startFrom, toJakartaInput } from "./extras-form"
 
 const NOW = new Date("2026-12-16T07:00:00Z")
 
@@ -9,6 +9,13 @@ describe("form values", () => {
     expect(parseRupiah("179000")).toBe(179_000)
     expect(parseRupiah("Rp 179.000")).toBe(179_000)
     expect(parseRupiah("")).toBe(0)
+  })
+  it("reads a whole number, and never turns a decimal into a bigger one", () => {
+    expect(parseWhole("75")).toBe(75)
+    expect(parseWhole(" 1.000 ")).toBe(1000)
+    expect(parseWhole("1,000")).toBe(1000)
+    expect(parseWhole("")).toBe(0)
+    for (const text of ["7,5", "7.5", "7.50", "12.5%", "abc"]) expect(parseWhole(text)).toBeNaN()
   })
   it("treats a picked time as Jakarta time, wherever the browser is", () => {
     expect(fromJakartaInput("2026-12-30T23:59")).toBe("2026-12-30T16:59:00.000Z")

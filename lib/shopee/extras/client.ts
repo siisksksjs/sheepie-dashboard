@@ -1,4 +1,5 @@
 import { ShopeeApiError, type ShopeeAuth } from "../client"
+import { refuseFailedItems } from "../problems"
 
 /** The only Shopee endpoints that can change a promotion, and what is needed to check them. */
 export const EXTRAS_PATHS = new Set([
@@ -48,15 +49,6 @@ const date = (value: unknown) => new Date(Number(value) * 1000)
 function rows(value: unknown, what: string): Raw[] {
   if (!Array.isArray(value)) throw new ShopeeApiError("http_malformed", `Shopee sent an answer without its ${what}`)
   return value as Raw[]
-}
-
-/** Shopee can accept a request and still refuse an item in it. */
-function refuseFailedItems(list: unknown): void {
-  const failed = (Array.isArray(list) ? (list as Raw[]) : []).find((item) => item.fail_error || item.fail_message)
-  if (failed) {
-    const code = String(failed.fail_error || "item_refused")
-    throw new ShopeeApiError(code, `Shopee API item: ${code} - ${String(failed.fail_message || code)}`)
-  }
 }
 
 /** Add-on deals: "buy this, add that for less" or "get that free". Reads and writes, unlike the insights client. */
