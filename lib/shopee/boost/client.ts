@@ -19,6 +19,11 @@ type ShopeeRequest = (
 
 const rows = (value: unknown): Raw[] => (Array.isArray(value) ? (value as Raw[]) : [])
 
+/** Shopee's reason for each listing it would not boost. */
+function reasonsOf(failureList: unknown): Map<number, string> {
+  return new Map(rows(failureList).map((item) => [Number(item.item_id), String(item.failed_reason || "Shopee refused it.")]))
+}
+
 export type BoostAnswer = { boosted: number[]; refused: { itemId: number; reason: string }[] }
 
 export function createBoostClient(shopee: { request: ShopeeRequest }, auth: ShopeeAuth) {
@@ -42,12 +47,13 @@ export function createBoostClient(shopee: { request: ShopeeRequest }, auth: Shop
         answer = await call("POST", "boost_item", { body: { item_id_list: itemIds } })
       } catch (error) {
         if (isRefusal(error) && ALL_FAILED.test(error.code)) {
-          return { boosted: [], refused: itemIds.map((itemId) => ({ itemId, reason: explain(error) })) }
+          const reasons = reasonsOf((error.response as Raw | undefined)?.failure_list)
+          return { boosted: [], refused: itemIds.map((itemId) => ({ itemId, reason: reasons.get(itemId) ?? explain(error) })) }
         }
         throw error
       }
       const done = new Set(rows((answer.success_list as Raw | undefined)?.item_id_list).map(Number))
-      const failed = new Map(rows(answer.failure_list).map((item) => [Number(item.item_id), String(item.failed_reason || "Shopee refused it.")]))
+      const failed = reasonsOf(answer.failure_list)
       return {
         boosted: itemIds.filter((itemId) => done.has(itemId)),
         refused: itemIds.filter((itemId) => !done.has(itemId)).map((itemId) => ({ itemId, reason: failed.get(itemId) ?? NOT_CONFIRMED })),

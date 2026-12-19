@@ -215,6 +215,15 @@ describe("sendMorningDigest", () => {
       expect(emails[0].html).toContain("Auto boost: boosting failed 3 times in a row (Shopee did not boost 1 listing: boost limit reached)")
     })
 
+    it("names a listing Shopee refused three runs in a row, once a day", async () => {
+      const refusedRun = (id: number) => ({ ...run(id, "ok"), refused: [{ itemId: 55952823103, reason: "item is not eligible" }] })
+      const both = [{ enabled: true, item_ids: [40426532493, 55952823103] }]
+      const { deps, emails } = setup({ shopee_boost_settings: both, shopee_boost_runs: [refusedRun(1), refusedRun(2), refusedRun(3)] }, MORNING)
+      expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+      expect(emails[0].html).toContain("Auto boost: Shopee refused LumiCloud Eye Mask 3 times in a row (item is not eligible)")
+      expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
+    })
+
     it("says nothing after fewer failures, or while switched off", async () => {
       expect(await sendMorningDigest(setup({ shopee_boost_settings: on, shopee_boost_runs: [run(1, "ok"), run(2, "failed")] }, MORNING).deps)).toEqual({ sent: false, items: 0 })
       const off = [{ enabled: false, item_ids: [40426532493] }]

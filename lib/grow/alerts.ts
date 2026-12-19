@@ -15,6 +15,7 @@ import {
   must,
 } from "./load"
 import { createBoostStore } from "@/lib/shopee/boost/store"
+import { LISTING_NAMES, refusalStreak } from "./boost"
 import { createFlashStore } from "@/lib/shopee/flash-sales/store"
 import { loadOffers } from "./offers-query"
 import { balanceIsLow, balanceRunway, budgetUsedEarly } from "./pace"
@@ -286,19 +287,31 @@ async function findFlashProblems(supabase: SupabaseClient, now: Date): Promise<D
 /** Boosting that keeps failing, once a day. */
 async function findBoostProblems(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
   const store = createBoostStore(supabase)
-  if (!(await store.settings()).enabled) return []
+  const settings = await store.settings()
+  if (!settings.enabled) return []
   const runs = await store.recentRuns()
+  const items: DigestItem[] = []
   const firstOther = runs.findIndex((run) => run.status !== "failed")
   const failed = firstOther === -1 ? runs.length : firstOther
-  if (failed < BOOST_FAILED_RUNS) return []
-  return [
-    {
+  if (failed >= BOOST_FAILED_RUNS) {
+    items.push({
       section: "reads",
       key: `failed:auto_boost:${jakartaDate(now)}`,
       quietHours: null,
       html: `Auto boost: boosting failed ${failed} times in a row (${escapeHtml(runs[0].message ?? "no reason given")})`,
-    },
-  ]
+    })
+  }
+  for (const itemId of settings.itemIds) {
+    const streak = refusalStreak(runs, itemId)
+    if (streak.count < BOOST_FAILED_RUNS) continue
+    items.push({
+      section: "reads",
+      key: `failed:auto_boost:${itemId}:${jakartaDate(now)}`,
+      quietHours: null,
+      html: `Auto boost: Shopee refused ${escapeHtml(LISTING_NAMES[itemId] ?? `listing ${itemId}`)} ${streak.count} times in a row (${escapeHtml(streak.reason ?? "no reason given")})`,
+    })
+  }
+  return items
 }
 
 async function findFailedReads(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {

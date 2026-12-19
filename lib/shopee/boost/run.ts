@@ -15,7 +15,7 @@ export type BoostDeps = {
 
 /**
  * One hourly run: boost the chosen single listings whose 4-hour boost has ended,
- * waiting up to 2 minutes for one about to end. Listings boosted by hand are left alone.
+ * waiting up to 4 minutes for one about to end. Listings boosted by hand are left alone.
  */
 export async function runBoost(deps: BoostDeps): Promise<BoostOutcome> {
   const { store } = deps
@@ -41,11 +41,12 @@ export async function runBoost(deps: BoostDeps): Promise<BoostOutcome> {
       plan.now = plan.now.filter((itemId) => latest.itemIds.includes(itemId))
     }
 
+    // A refusal is noted per listing and does not fail the run: the others were still boosted.
     const answer = await client.boost(plan.now)
     if (answer.refused.length === 0) return finish({ status: "ok", boosted: answer.boosted })
     const count = answer.refused.length
     return finish({
-      status: "failed",
+      status: "ok",
       boosted: answer.boosted,
       refused: answer.refused,
       message: `Shopee did not boost ${count} ${count === 1 ? "listing" : "listings"}: ${answer.refused[0].reason}`,

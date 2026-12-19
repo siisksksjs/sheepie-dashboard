@@ -24,14 +24,18 @@ the shop and of search. They want it done for them, every 4 hours, every day, an
   1. Switch off: note the run as off. No Shopee call.
   2. Not connected (token not usable): failed. It never refreshes the token.
   3. Read the boosted list. Each chosen listing that is not in it is due now. A listing whose
-     cool-down ends within 2 minutes is waited for, then boosted. Others are left: still boosted.
+     cool-down ends within 4 minutes is waited for (until 1 second past its end), then boosted.
+     Others are left: still boosted.
   4. Boost the due listings in one call. Note which were boosted and which Shopee refused, with
      its reason.
-  - Status: ok when nothing due was refused; failed when Shopee refused a due listing or the run
-    broke. The 08:00 email says so after 3 failed runs in a row, as for flash sales.
+  - Status: failed only when the run broke (not connected, Shopee down). A refusal is noted per
+    listing and does not fail the run, so one listing Shopee keeps refusing cannot hide that the
+    others are being boosted. The 08:00 email says so after 3 failed runs in a row, and names a
+    listing Shopee refused 3 runs in a row, once a day each.
 - Grow, Listings tab: an Auto boost section.
   - A switch, off until the user turns it on, and a tick box per listing (at least one).
-  - Per listing: last boosted, next boost (last boosted + 4 hours) and the last refusal reason.
+  - Per listing: last boosted, next boost (last boosted + 4 hours) and, while it is chosen and
+    Shopee keeps refusing it, Shopee's latest reason and how many runs in a row.
   - The last run and failures in a row.
   - Turning on boosts nothing by itself: the next run at minute 5 does.
 
@@ -45,8 +49,11 @@ the shop and of search. They want it done for them, every 4 hours, every day, an
 
 - Every 10 minutes: at most 10 minutes of lost boost per cycle, 144 runs a day. Rejected by the
   user as more than needed.
-- Hourly, with a short wait for a cool-down that ends within 2 minutes (chosen): boosts stay in
-  step every 4 hours, 24 runs a day. A missed boost waits at most an hour.
+- Hourly, with a short wait for a cool-down that ends within 4 minutes (chosen): 24 runs a day. Each
+  boost lands about a second after the last one ended, so the boost time creeps later by a few
+  seconds every 4 hours; after a few weeks it passes the 4-minute window, that boost waits until the
+  next hour (losing up to an hour once), and the cycle starts over. A missed boost waits at most an
+  hour.
 - Every 4 hours only: cheapest, but one missed boost costs up to 4 hours.
 
 ## Left to the builder

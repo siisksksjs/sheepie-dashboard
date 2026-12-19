@@ -92,10 +92,10 @@ describe("the hourly boost", () => {
     expect(calls.some((call) => call.startsWith("boost "))).toBe(false)
   })
 
-  it("fails, with Shopee's reason, when Shopee refuses a listing", async () => {
+  it("notes Shopee's reason when it refuses a listing, without failing the run for the others", async () => {
     const { run } = setup({ answer: { boosted: [EARPLUG, EYE_MASK], refused: [{ itemId: PILLOW, reason: "boost limit reached" }] } })
     expect(await run()).toEqual({
-      status: "failed",
+      status: "ok",
       boosted: [EARPLUG, EYE_MASK],
       refused: [{ itemId: PILLOW, reason: "boost limit reached" }],
       message: "Shopee did not boost 1 listing: boost limit reached",

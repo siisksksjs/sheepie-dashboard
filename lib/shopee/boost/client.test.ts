@@ -61,6 +61,22 @@ describe("the boost client", () => {
     })
   })
 
+  it("keeps Shopee's reason for each listing when it refused them all", async () => {
+    const error = new ShopeeApiError("product.error_boost_item_all_failed", "Shopee API: product.error_boost_item_all_failed - Boost item all failed.", {
+      failure_list: [
+        { item_id: 40426532493, failed_reason: "The number of boosted products has reached the limit" },
+        { item_id: 25697801158, failed_reason: "can not boost item repeatedly" },
+      ],
+    })
+    expect(await fake(error).client.boost([40426532493, 25697801158])).toEqual({
+      boosted: [],
+      refused: [
+        { itemId: 40426532493, reason: "The number of boosted products has reached the limit" },
+        { itemId: 25697801158, reason: "can not boost item repeatedly" },
+      ],
+    })
+  })
+
   it("lets any other problem through", async () => {
     const { client } = fake(new ShopeeApiError("error_server", "Shopee API: error_server - down"))
     await expect(client.boost([40426532493])).rejects.toThrow("down")

@@ -42,11 +42,14 @@ export const BUNDLE_DEAL = "bundle_deal"
 
 export class ShopeeApiError extends Error {
   code: string
+  /** What Shopee sent with the error, when it sent anything: some errors still list per-item reasons. */
+  response?: unknown
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, response?: unknown) {
     super(message)
     this.name = "ShopeeApiError"
     this.code = code
+    this.response = response
   }
 }
 
@@ -114,7 +117,7 @@ export function createShopeeClient(opts: {
 
     // Shopee reports failures as { error, message }, sometimes with HTTP 200.
     if (json.error) {
-      throw new ShopeeApiError(json.error, `Shopee API ${path}: ${json.error} - ${json.message ?? ""}`.trim())
+      throw new ShopeeApiError(json.error, `Shopee API ${path}: ${json.error} - ${json.message ?? ""}`.trim(), json.response)
     }
     if (!res.ok) {
       throw new ShopeeApiError(`http_${res.status}`, `Shopee API ${path}: HTTP ${res.status}`)
