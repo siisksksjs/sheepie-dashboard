@@ -1,6 +1,6 @@
 import { ShopeeApiError } from "./client"
 
-export type OfferKind = "offer" | "voucher" | "bundle" | "flash sale"
+export type OfferKind = "offer" | "voucher" | "bundle" | "flash sale" | "auto boost"
 
 /** A problem found here, in words meant for the screen. */
 export class OfferProblem extends Error {}
