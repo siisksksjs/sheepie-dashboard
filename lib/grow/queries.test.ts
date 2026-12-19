@@ -35,6 +35,8 @@ function tables(overrides: Tables = {}): Tables {
     shopee_listing_daily: [],
     shopee_keywords: [],
     shopee_reviews: [],
+    shopee_boost_settings: [],
+    shopee_boost_runs: [],
     ...overrides,
   }
 }
@@ -411,5 +413,15 @@ describe("getOffersTab", () => {
     expect(prices).toHaveLength(1)
     expect(warnings.map(({ kind }) => kind)).toEqual(["sold_out"])
     expect(freshness).toEqual({ lastOk: "2026-12-14T22:31:20Z", lastFailed: null })
+  })
+})
+
+describe("getListingsTab auto boost", () => {
+  it("shows auto boost switched off, with the three single listings, before it is used", async () => {
+    serve()
+    const { autoBoost } = await getListingsTab(TODAY)
+    expect(autoBoost.settings).toEqual({ enabled: false, itemIds: [40426532493, 55952823103, 25697801158] })
+    expect(autoBoost.listings.map((listing) => listing.name)).toEqual(["CalmiCloud Earplug", "LumiCloud Eye Mask", "CerviCloud Pillow"])
+    expect(autoBoost.lastRun).toBeNull()
   })
 })

@@ -24,6 +24,7 @@ import {
   type DatedOrder,
 } from "./load"
 import { loadExtras, type Extras } from "./extras-query"
+import { loadAutoBoost, type AutoBoost } from "./boost-query"
 import { loadFlashSales, type FlashSales } from "./flash-sales-query"
 import { loadOffers, type Offers } from "./offers-query"
 import { balanceRunway } from "./pace"
@@ -376,6 +377,7 @@ export async function getListingsTab(today: string): Promise<{
   textReviews: ReviewView[]
   reviewsPerWeek: { week: string; count: number }[]
   freshness: Record<"listings" | "reviews" | "keywords", Freshness>
+  autoBoost: AutoBoost
 }> {
   const supabase = await createClient()
   const yesterday = addDays(today, -1)
@@ -461,6 +463,7 @@ export async function getListingsTab(today: string): Promise<{
     textReviews: views.filter((review) => review.body !== null),
     reviewsPerWeek: [...perWeek].map(([week, count]) => ({ week, count })),
     freshness: { listings: freshness.listings, reviews: freshness.reviews, keywords: freshness.keywords },
+    autoBoost: await loadAutoBoost(supabase),
   }
 }
 

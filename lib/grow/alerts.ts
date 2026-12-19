@@ -14,6 +14,7 @@ import {
   loadShopAdDays,
   must,
 } from "./load"
+import { createBoostStore } from "@/lib/shopee/boost/store"
 import { createFlashStore } from "@/lib/shopee/flash-sales/store"
 import { loadOffers } from "./offers-query"
 import { balanceIsLow, balanceRunway, budgetUsedEarly } from "./pace"
@@ -44,6 +45,8 @@ const FLASH_NEWS_MS = 24 * 3_600_000
 /** The same problem with the same option is told once a week, not for every slot. */
 const FLASH_QUIET_HOURS = 7 * 24 - 6
 const FLASH_FAILED_RUNS = 3
+/** Three hourly boosts missed in a row: listings have gone unboosted for hours. */
+const BOOST_FAILED_RUNS = 3
 /** Allows for one missed hourly read before the digest mentions it. */
 const HOURLY_READ_MAX_AGE_MS = 3 * 3_600_000
 
@@ -280,6 +283,24 @@ async function findFlashProblems(supabase: SupabaseClient, now: Date): Promise<D
   return items
 }
 
+/** Boosting that keeps failing, once a day. */
+async function findBoostProblems(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
+  const store = createBoostStore(supabase)
+  if (!(await store.settings()).enabled) return []
+  const runs = await store.recentRuns()
+  const firstOther = runs.findIndex((run) => run.status !== "failed")
+  const failed = firstOther === -1 ? runs.length : firstOther
+  if (failed < BOOST_FAILED_RUNS) return []
+  return [
+    {
+      section: "reads",
+      key: `failed:auto_boost:${jakartaDate(now)}`,
+      quietHours: null,
+      html: `Auto boost: boosting failed ${failed} times in a row (${escapeHtml(runs[0].message ?? "no reason given")})`,
+    },
+  ]
+}
+
 async function findFailedReads(supabase: SupabaseClient, now: Date): Promise<DigestItem[]> {
   const today = jakartaDate(now)
   const runs = must(
@@ -340,6 +361,14 @@ export async function sendMorningDigest(deps: AlertDeps): Promise<{ sent: boolea
           key: `failed:flash_check:${jakartaDate(now)}`,
           quietHours: null,
           html: `Daily flash sales: the check failed (${escapeHtml(error instanceof Error ? error.message : "unknown error")})`,
+        },
+      ]),
+      findBoostProblems(supabase, now).catch((error: unknown): DigestItem[] => [
+        {
+          section: "reads",
+          key: `failed:boost_check:${jakartaDate(now)}`,
+          quietHours: null,
+          html: `Auto boost: the check failed (${escapeHtml(error instanceof Error ? error.message : "unknown error")})`,
         },
       ]),
     ])

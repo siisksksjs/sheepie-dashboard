@@ -1,5 +1,10 @@
 /** The three single listings: CalmiCloud Earplug, LumiCloud Eye Mask, CerviCloud Pillow. Never the kits. */
 export const SINGLE_LISTINGS: readonly number[] = [40426532493, 55952823103, 25697801158]
+export const LISTING_NAMES: Readonly<Record<number, string>> = {
+  40426532493: "CalmiCloud Earplug",
+  55952823103: "LumiCloud Eye Mask",
+  25697801158: "CerviCloud Pillow",
+}
 
 /** A boost lasts 4 hours, and a listing can be boosted again once it ends. */
 export const BOOST_MS = 4 * 3_600_000

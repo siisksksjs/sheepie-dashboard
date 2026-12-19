@@ -26,6 +26,7 @@ function setup(overrides: Record<string, Record<string, unknown>[]> = {}, starte
     shopee_reviews: [],
     shopee_model_prices: [],
     shopee_discounts: [], shopee_flash_sales: [], shopee_flash_settings: [], shopee_flash_runs: [],
+    shopee_boost_settings: [], shopee_boost_runs: [],
     stock_on_hand: [],
     bundle_compositions: [],
     grow_settings: [],
@@ -199,6 +200,33 @@ describe("sendMorningDigest", () => {
     it("says nothing while switched off", async () => {
       const { deps } = setup({ shopee_flash_sales: [session(1, "2026-12-15T05:00:00Z")] }, MORNING)
       expect(await sendMorningDigest(deps)).toEqual({ sent: false, items: 0 })
+    })
+  })
+
+  describe("auto boost", () => {
+    const on = [{ enabled: true, item_ids: [40426532493] }]
+    const run = (id: number, status: string) => ({
+      id, started_at: `2026-12-15T0${id}:05:00Z`, finished_at: `2026-12-15T0${id}:05:09Z`, status, boosted: [], refused: [], message: "Shopee did not boost 1 listing: boost limit reached",
+    })
+
+    it("says when boosting failed three times in a row", async () => {
+      const { deps, emails } = setup({ shopee_boost_settings: on, shopee_boost_runs: [run(1, "ok"), run(2, "failed"), run(3, "failed"), run(4, "failed")] }, MORNING)
+      expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 1 })
+      expect(emails[0].html).toContain("Auto boost: boosting failed 3 times in a row (Shopee did not boost 1 listing: boost limit reached)")
+    })
+
+    it("says nothing after fewer failures, or while switched off", async () => {
+      expect(await sendMorningDigest(setup({ shopee_boost_settings: on, shopee_boost_runs: [run(1, "ok"), run(2, "failed")] }, MORNING).deps)).toEqual({ sent: false, items: 0 })
+      const off = [{ enabled: false, item_ids: [40426532493] }]
+      const runs = [run(2, "failed"), run(3, "failed"), run(4, "failed")]
+      expect(await sendMorningDigest(setup({ shopee_boost_settings: off, shopee_boost_runs: runs }, MORNING).deps)).toEqual({ sent: false, items: 0 })
+    })
+
+    it("still sends the other news when the boost check breaks", async () => {
+      const { deps, tables, emails } = setup({ shopee_reviews: [review(1, "2026-12-14T01:00:00Z")] }, MORNING)
+      delete (tables as Record<string, unknown>).shopee_boost_settings
+      expect(await sendMorningDigest(deps)).toEqual({ sent: true, items: 2 })
+      expect(emails[0].html).toContain("Auto boost: the check failed")
     })
   })
 

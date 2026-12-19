@@ -1,5 +1,6 @@
 import { formatPercent } from "@/lib/grow/format"
 import type { ListingView, getListingsTab } from "@/lib/grow/queries"
+import { BoostSection } from "./boost-section"
 import { DataNote, Empty, GrowSection } from "./data-note"
 import { KeywordTable } from "./keyword-table"
 import { ReviewList } from "./review-list"
@@ -74,6 +75,7 @@ export function ListingsTab({
   textReviews,
   reviewsPerWeek,
   freshness,
+  autoBoost,
 }: Awaited<ReturnType<typeof getListingsTab>>) {
   const withKeywords = listings.filter((listing) => listing.keywords.length > 0)
   const hasReviews = reviewsPerWeek.some(({ count }) => count > 0) || lowReviews.length > 0 || textReviews.length > 0
@@ -86,6 +88,7 @@ export function ListingsTab({
       >
         {listings.length === 0 ? <Empty>Listings appear here after the first read.</Empty> : <Listings listings={listings} />}
       </GrowSection>
+      <BoostSection {...autoBoost} />
       <GrowSection
         title="What people search for"
         note="Searches Shopee suggests for each listing. Words that are not in the title yet are worth a look."
