@@ -347,6 +347,10 @@ export type InventoryPurchaseBatch = {
   entry_date: string
   order_date: string
   arrival_date: string | null
+  /** The day it reached the forwarder's warehouse in China. Left out while the database does not have the column yet. */
+  forwarder_received_date?: string | null
+  /** The same day while the forwarder's tracking filled it in, null once it was saved by hand. Left out like it. */
+  china_filled_on?: string | null
   restock_status: RestockStatus
   shipping_mode: ShippingMode | null
   vendor: string | null
@@ -485,4 +489,115 @@ export type ShopeeInsightRunRow = {
   cursor: unknown
   started_at: string
   finished_at: string | null
+}
+export type RestockPlanProductRow = {
+  sku: string
+  is_planned: boolean
+  carton_size: number
+  min_quantity: number
+  supplier_cost: number | null
+  packaging_cost: number | null
+  freight_category: string | null
+  /** The four are all known or all null. */
+  box_pieces: number | null
+  box_length_cm: number | null
+  box_width_cm: number | null
+  box_height_cm: number | null
+  box_varies: boolean
+  ships_inside: boolean
+  costs_checked_on: string
+}
+export type RestockPlanSettingsRow = {
+  id: boolean
+  share_percent: number
+  min_balance: number
+  target_days: number
+  lead_days: number
+  slow_lead_days: number
+  stop_days_before: number
+  next_transfer_on: string
+  transfer_every_days: number
+  manual_balance: number | null
+  manual_balance_on: string | null
+  default_forwarder: string
+  packaging_days: number
+  freight_days: number
+}
+export type RestockFreightRateRow = {
+  id: string
+  forwarder: string
+  category: string
+  rate_per_m3: number
+}
+export type RestockClosureRow = {
+  id: string
+  name: string
+  start_date: string
+  end_date: string
+  kind: "supplier_closed" | "delivery_closed" | "demand"
+  uplift_percent: number
+  is_confirmed: boolean
+}
+export type RestockPaymentRow = {
+  id: string
+  batch_id: string | null
+  kind: "supplier" | "packaging" | "freight" | "other"
+  invoice: string | null
+  amount: number
+  due_on: string
+  paid_on: string | null
+  /** The typed balance shows it. */
+  in_balance_at: string | null
+  /** Finance's balance shows it: the expense it is, as `date|account`. Only the sync sets it. */
+  expense_ref: string | null
+  /** The owner's word on whether finance's balance shows it. Null: as the sync found. */
+  pocket_tick: boolean | null
+  is_estimate: boolean
+  note: string | null
+  /** The last four belong to freight only. */
+  forwarder: string | null
+  /** What the rates and boxes give; `amount` is what is billed. */
+  expected_amount: number | null
+  is_disputed: boolean
+  /** Empty: some were typed, but the pieces changed since. */
+  boxes: { skus: string[]; boxes: number; lengthCm: number; widthCm: number; heightCm: number }[] | null
+}
+export type RestockBalanceSnapshotRow = {
+  id: number
+  read_at: string
+  source_updated_at: string
+  balance: number
+  income_through: string
+  expenses_through: string
+  share_percent: number
+  next_split_on: string
+  /** What finance has counted for it so far. */
+  next_split_amount: number
+  cash_now: number
+  /** A file was uploaded after finance wrote this balance. */
+  is_before_upload: boolean
+  /** Finance's settings changed after it wrote this balance. */
+  is_before_settings: boolean
+}
+/** One of a shipment's receipt numbers, and what the forwarder's public tracking last said of it. */
+export type RestockTrackingRow = {
+  receipt: string
+  batch_id: string
+  forwarder: string
+  china_on: string | null
+  container_on: string | null
+  shipped_on: string | null
+  jakarta_on: string | null
+  jakarta_warehouse_on: string | null
+  delivered_on: string | null
+  cartons: number | null
+  volume_m3: number | null
+  /** `categories` are the forwarder's own words. Sizes in cm. */
+  boxes: { categories: string[]; length: number | null; width: number | null; height: number | null; cartons: number | null }[] | null
+  /** The last good reading. */
+  checked_at: string | null
+  /** Why the last reading failed, or what it left out. In our own words. */
+  problem: string | null
+  /** When it was last asked for, good or not. 1970 while it never was. */
+  asked_at: string
 }

@@ -19,7 +19,7 @@ import {
   buildReorderWindow,
   slowestLatestLeadTime,
 } from "@/lib/restock/guidance"
-import { calculateInStockDays } from "@/lib/restock/in-stock-days"
+import { SALES_AVERAGE_START_DAY, salesPerInStockDay } from "@/lib/restock/sales-average"
 import { isSettledOrderStatus } from "@/lib/orders/settled-status"
 import { buildLedgerSalesUnitsBySku } from "@/lib/restock/ledger-sales-units"
 import { triggerNotificationSender } from "@/lib/notifications/trigger-sender"
@@ -1239,7 +1239,7 @@ export const getReturnSummary = cache(async (year?: number, month?: number) => {
 
 export async function getReorderRecommendations() {
   const supabase = await createClient()
-  const recommendationStartDay = "2026-06-01"
+  const recommendationStartDay = SALES_AVERAGE_START_DAY
   const recommendationEndDay = getJakartaDateOnly(new Date())
   const startDate = new Date(`${recommendationStartDay}T00:00:00.000Z`)
   const endDate = new Date(`${recommendationEndDay}T00:00:00.000Z`)
@@ -1346,13 +1346,13 @@ export async function getReorderRecommendations() {
 
   const recommendations = routeConfigs.map((config) => {
     const unitsSold = salesUnits.get(config.sku) || 0
-    const inStockDays = calculateInStockDays({
+    const { inStockDays, daily: avgDaily } = salesPerInStockDay({
+      unitsSold,
       currentStock: stockBySku.get(config.sku) || 0,
       startDate: recommendationStartDay,
       endDate: recommendationEndDay,
       deltas: deltasBySku.get(config.sku) || [],
     })
-    const avgDaily = unitsSold / Math.max(1, inStockDays)
     const learnedLeadDays = averageLatestLeadTimes({
       sku: config.sku,
       shippingMode: config.mode,

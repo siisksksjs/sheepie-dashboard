@@ -1,7 +1,7 @@
 import { getReorderRecommendations } from "@/lib/actions/orders"
 import { DEFAULT_ROUTE_SETTINGS } from "@/lib/restock/guidance"
-import { calculateInStockDays } from "@/lib/restock/in-stock-days"
 import { buildLedgerSalesUnitsBySku } from "@/lib/restock/ledger-sales-units"
+import { salesPerInStockDay } from "@/lib/restock/sales-average"
 import { fetchAllRows } from "@/lib/supabase/fetch-all"
 import { createClient } from "@/lib/supabase/server"
 import type { GrowEventRow } from "@/lib/types/database.types"
@@ -24,22 +24,38 @@ export type ForecastItem = {
   })[]
 }
 
+const recentStart = (today: string) => addDays(today, 1 - RECENT_DAYS)
+
+type LedgerRow = { entry_date: string; sku: string; movement_type: string; quantity: number }
+
+/** Units sold per day in stock over the last weeks, and how many days that was. */
+export function recentSales(ledgerRows: LedgerRow[], sku: string, stock: number, today: string) {
+  const start = recentStart(today)
+  const deltas = ledgerRows.filter((row) => row.sku === sku && row.entry_date >= start)
+  return salesPerInStockDay({
+    unitsSold: buildLedgerSalesUnitsBySku([sku], deltas).get(sku) ?? 0,
+    currentStock: stock,
+    startDate: start,
+    endDate: today,
+    deltas,
+  })
+}
+
 /** Stock, speed and shipments per product and colour, the soonest to run out first. */
 export async function getRestockForecast(now: Date): Promise<ForecastItem[]> {
   const supabase = await createClient()
   const today = jakartaDate(now)
-  const recentStart = addDays(today, 1 - RECENT_DAYS)
   const { recommendations } = await getReorderRecommendations()
   const skus = [...new Set(recommendations.map((row) => row.sku))]
 
   const [stockRows, ledger, batches, eventRows] = await Promise.all([
     supabase.from("stock_on_hand").select("sku, current_stock").in("sku", skus),
-    fetchAllRows<{ entry_date: string; sku: string; movement_type: string; quantity: number }>(() =>
+    fetchAllRows<LedgerRow>(() =>
       supabase
         .from("inventory_ledger")
         .select("id, entry_date, sku, movement_type, quantity")
         .in("sku", skus)
-        .gte("entry_date", recentStart)
+        .gte("entry_date", recentStart(today))
         // Entries carry a time, so "up to today" would leave out most of today.
         .lt("entry_date", addDays(today, 1))
         .order("id")
@@ -64,7 +80,6 @@ export async function getRestockForecast(now: Date): Promise<ForecastItem[]> {
     end: row.end_date,
     kind: row.kind,
   }))
-  const recentUnits = buildLedgerSalesUnitsBySku(skus, ledgerRows)
 
   const items = skus.map((sku): ForecastItem => {
     const rows = recommendations.filter((row) => row.sku === sku)
@@ -86,18 +101,12 @@ export async function getRestockForecast(now: Date): Promise<ForecastItem[]> {
           }))
       )
       .sort((a, b) => a.expected.localeCompare(b.expected))
-    const inStockDays = calculateInStockDays({
-      currentStock: stock,
-      startDate: recentStart,
-      endDate: today,
-      deltas: ledgerRows.filter((row) => row.sku === sku),
-    })
     return {
       sku,
       name: rows[0].name,
       stock,
       avgDaily: rows[0].avgDaily,
-      recentDaily: (recentUnits.get(sku) ?? 0) / Math.max(1, inStockDays),
+      recentDaily: recentSales(ledgerRows, sku, stock, today).daily,
       routes: rows.map((row) => ({
         mode: row.mode === "Air" ? "Air" : "Sea",
         isFallback: row.isFallback,

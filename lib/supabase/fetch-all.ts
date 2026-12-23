@@ -5,7 +5,7 @@ export const SUPABASE_PAGE_SIZE = 1000
 
 type PageResult<Row> = PromiseLike<{
   data: Row[] | null
-  error: { message: string } | null
+  error: { message: string; code?: string } | null
 }>
 
 type RangeableQuery<Row> = {
@@ -19,7 +19,7 @@ type RangeableQuery<Row> = {
 export async function fetchAllRows<Row>(
   buildQuery: () => RangeableQuery<Row>,
   pageSize = SUPABASE_PAGE_SIZE,
-): Promise<{ data: Row[]; error: { message: string } | null }> {
+): Promise<{ data: Row[]; error: { message: string; code?: string } | null }> {
   const rows: Row[] = []
 
   for (let from = 0; ; from += pageSize) {

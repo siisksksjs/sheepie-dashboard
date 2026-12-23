@@ -1,10 +1,18 @@
 "use server"
 
+import type { SupabaseClient } from "@supabase/supabase-js"
 import { revalidatePath } from "next/cache"
 
+import { jakartaDate } from "@/lib/grow/dates"
+import { must } from "@/lib/grow/load"
 import { triggerNotificationSender } from "@/lib/notifications/trigger-sender"
 import { resolveRestockItemCosts } from "@/lib/restock/item-costs"
+import { parseFreightBill } from "@/lib/restock/plan-forms"
+import { loadGoods, recordFreightBill, syncBatchPayments, type StoredGoods } from "@/lib/restock/plan-payments"
+import { arrivalBillText, PAYMENTS_NOT_SYNCED } from "@/lib/restock/plan-text"
+import { receivedProblem, type ShipmentDates } from "@/lib/restock/shipping-legs"
 import { createClient } from "@/lib/supabase/server"
+import { createServiceClient } from "@/lib/supabase/service"
 import type {
   InventoryPurchaseBatch,
   ShippingMode,
@@ -60,6 +68,28 @@ function revalidateRestockArrivalPaths() {
   revalidatePath("/ledger")
   revalidatePath("/products")
   revalidatePath("/changelog")
+}
+
+/**
+ * Brings the planner's bills up to date. The restock is already saved, so nothing here may fail it. What comes back is
+ * for the owner to read: `failed` when the work could not even start.
+ */
+async function syncPayments(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  work: (db: SupabaseClient) => Promise<string | undefined>,
+  failed: string | undefined,
+): Promise<string | undefined> {
+  try {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
+    // The service client passes every row rule, so it only works for a signed-in user.
+    if (!user) throw new Error("no signed-in user")
+    return await work(createServiceClient())
+  } catch (problem) {
+    console.error("Error updating restock payments:", problem instanceof Error ? problem.message : problem)
+    return failed
+  }
 }
 
 export async function createRestock(input: {
@@ -119,6 +149,13 @@ export async function createRestock(input: {
     return { success: false, error: rpcError.message }
   }
 
+  // The page lists the bills that a new shipment lacks, so a failure needs no sentence here.
+  await syncPayments(
+    supabase,
+    (db) => syncBatchPayments(db, { id: batchId, orderDate: input.order_date, items: validItems, shippingMode: input.shipping_mode, isNew: true }),
+    undefined,
+  )
+
   const { data: batch, error: batchError } = await supabase
     .from("inventory_purchase_batches")
     .select("*")
@@ -176,6 +213,14 @@ export async function updateRestock(input: {
   const trimmedVendor = input.vendor?.trim() || null
   const trimmedNotes = input.notes?.trim() || null
 
+  // Read now, because the edit replaces it. Without it the edit still goes on.
+  const before: StoredGoods | null = await loadGoods(supabase, [input.batch_id])
+    .then((goods) => goods.get(input.batch_id) ?? null)
+    .catch((problem) => {
+      console.error("Error reading a restock before its edit:", problem instanceof Error ? problem.message : problem)
+      return null
+    })
+
   const { error: rpcError } = await supabase.rpc("update_inventory_purchase_restock", {
     target_batch_id: input.batch_id,
     target_order_date: input.order_date,
@@ -191,9 +236,15 @@ export async function updateRestock(input: {
     return { success: false, error: rpcError.message }
   }
 
+  const notice = await syncPayments(
+    supabase,
+    (db) => syncBatchPayments(db, { id: input.batch_id, orderDate: input.order_date, items: validItems, shippingMode: input.shipping_mode, isNew: false, before }),
+    PAYMENTS_NOT_SYNCED,
+  )
+
   revalidateRestockCreatePaths()
 
-  return { success: true }
+  return { success: true, notice }
 }
 
 export async function deleteRestock(input: { batch_id: string }) {
@@ -216,6 +267,9 @@ export async function deleteRestock(input: { batch_id: string }) {
 export async function markRestockArrived(input: {
   batch_id: string
   arrival_date: string
+  /** The freight bill, if known by now. */
+  freight_amount?: number | null
+  freight_paid_on?: string | null
 }) {
   const supabase = await createClient()
 
@@ -232,6 +286,16 @@ export async function markRestockArrived(input: {
     return { success: false, error: rpcError.message }
   }
 
+  const { amount, paidOn, dropped } = parseFreightBill(input.freight_amount, input.freight_paid_on)
+  if (dropped) console.error("Ignored a freight amount or paid date that cannot be right for batch", input.batch_id)
+  const droppedText = dropped ? arrivalBillText("failed", { amount: dropped === "amount", paidOn: true }) : undefined
+  const recorded = await syncPayments(
+    supabase,
+    (db) => recordFreightBill(db, { batchId: input.batch_id, amount, paidOn, arrivedOn: input.arrival_date }),
+    arrivalBillText("failed", { amount: amount !== null, paidOn: paidOn !== null }),
+  )
+  const notice = dropped === "amount" ? droppedText : recorded ?? droppedText
+
   revalidateRestockArrivalPaths()
 
   const notificationResult = await triggerNotificationSender()
@@ -239,5 +303,51 @@ export async function markRestockArrived(input: {
     console.error("Error triggering notification sender after restock arrival:", notificationResult.error)
   }
 
+  return { success: true, notice }
+}
+
+/**
+ * Records the day the forwarder's warehouse in China got a shipment, or clears it with null. Nothing else depends on
+ * it: not the stock, the bills or the plan.
+ */
+export async function setForwarderReceived(input: {
+  batch_id: string
+  received_on: string | null
+}): Promise<{ success: boolean; error?: string }> {
+  const gone = { success: false, error: "That shipment is gone. Refresh the page." }
+  try {
+    const supabase = await createClient()
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser()
+    if (authError || !user) return { success: false, error: "Sign in again to continue." }
+
+    const { batch_id: id, received_on: receivedOn } = input
+    if (typeof id !== "string" || id.trim() === "") return gone
+    const shipment = must(
+      await supabase
+        .from("inventory_purchase_batches")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle(),
+    ) as ShipmentDates | null
+    if (!shipment) return gone
+
+    const problem = receivedOn === null ? null : receivedProblem(receivedOn, shipment, jakartaDate(new Date()))
+    if (problem) return { success: false, error: problem }
+
+    // Without the mark the tracking leaves the date alone. The database may not have that column yet.
+    const change = { forwarder_received_date: receivedOn, ...(shipment.china_filled_on !== undefined && { china_filled_on: null }) }
+    const saved = must(
+      await supabase.from("inventory_purchase_batches").update(change).eq("id", id).select("id"),
+    ) as unknown[]
+    if (saved.length === 0) return gone
+  } catch (problem) {
+    console.error("Error saving the China warehouse date:", problem instanceof Error ? problem.message : problem)
+    return { success: false, error: "That could not be saved. Refresh the page and try again." }
+  }
+
+  revalidatePath("/restock")
   return { success: true }
 }
