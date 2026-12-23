@@ -10,6 +10,11 @@ class FakeQuery implements PromiseLike<Result> {
   private window: [number, number] = [0, MAX_ROWS - 1]
   private one = false
   private removing = false
+  private adding: Row[] | null = null
+  private changes: Row | null = null
+  private conflictColumn: string | null = null
+  private keepingOld = false
+  private returning = false
 
   constructor(
     private readonly table: string,
@@ -17,8 +22,28 @@ class FakeQuery implements PromiseLike<Result> {
     private readonly failure: string | undefined
   ) {}
 
+  /** After a write, asks for the written rows back, as Supabase does. */
   select() {
+    this.returning = true
     return this
+  }
+  insert(rows: Row | Row[]) {
+    this.adding = [rows].flat()
+    return this
+  }
+  update(values: Row) {
+    this.changes = values
+    return this
+  }
+  upsert(rows: Row | Row[], { onConflict, ignoreDuplicates = false }: { onConflict: string; ignoreDuplicates?: boolean }) {
+    this.adding = [rows].flat()
+    this.conflictColumn = onConflict
+    this.keepingOld = ignoreDuplicates
+    return this
+  }
+  is(column: string, value: null) {
+    if (value !== null) throw new Error("FakeQuery only knows is(column, null)")
+    return this.where((row) => row[column] === null || row[column] === undefined)
   }
   delete() {
     this.removing = true
@@ -61,6 +86,10 @@ class FakeQuery implements PromiseLike<Result> {
     this.window = [from, Math.min(to, from + MAX_ROWS - 1)]
     return this
   }
+  /** Unlike Supabase, no row is not an error here. */
+  single() {
+    return this.maybeSingle()
+  }
   maybeSingle() {
     this.one = true
     return this
@@ -81,6 +110,12 @@ class FakeQuery implements PromiseLike<Result> {
   private run(): Result {
     if (this.failure) return { data: null, error: { message: this.failure } }
     if (!this.rows) return { data: null, error: { message: `unknown table ${this.table}` } }
+    if (this.adding) return this.written(this.adding.map((row) => this.store(row)).filter((row) => row !== null))
+    if (this.changes) {
+      const matched = this.rows.filter((row) => this.filters.every((filter) => filter(row)))
+      for (const row of matched) Object.assign(row, this.changes)
+      return this.written(matched)
+    }
     if (this.removing) {
       const kept = this.rows.filter((row) => !this.filters.every((filter) => filter(row)))
       this.rows.splice(0, this.rows.length, ...kept)
@@ -97,6 +132,20 @@ class FakeQuery implements PromiseLike<Result> {
       })
       .slice(this.window[0], this.window[1] + 1)
     return { data: this.one ? (found[0] ?? null) : found, error: null }
+  }
+
+  /** Null when the old row is kept: Supabase does not give that one back. */
+  private store(row: Row): Row | null {
+    const column = this.conflictColumn
+    const old = column ? this.rows!.find((other) => other[column] === row[column]) : undefined
+    if (old) return this.keepingOld ? null : Object.assign(old, row)
+    const added = { id: `new-${this.rows!.length + 1}`, ...row }
+    this.rows!.push(added)
+    return added
+  }
+
+  private written(rows: Row[]): Result {
+    return { data: this.returning ? rows.map((row) => ({ ...row })) : null, error: null }
   }
 }
 

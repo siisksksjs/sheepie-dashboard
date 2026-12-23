@@ -3,10 +3,13 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { isPublicShopeeApiPath } from "@/lib/shopee/public-paths";
 
+const SYNC_PATHS = ["/api/finance-pocket/sync", "/api/forwarder-tracking/sync"];
+
 export async function updateSession(request: NextRequest) {
   // Shopee push and the cron/script endpoints have no session; each route
   // checks its own signature or secret header.
-  if (isPublicShopeeApiPath(request.nextUrl.pathname)) {
+  const { pathname } = request.nextUrl;
+  if (isPublicShopeeApiPath(pathname) || SYNC_PATHS.includes(pathname)) {
     return NextResponse.next({ request });
   }
 

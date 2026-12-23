@@ -31,7 +31,7 @@ export function RestockAlerts({ stock }: { stock: StockLine[] }) {
                 </p>
               </div>
               <Link
-                href={row.additionalUnits === null ? `/restock?sku=${encodeURIComponent(row.sku)}#in-transit` : `/restock?sku=${encodeURIComponent(row.sku)}&quantity=${row.additionalUnits}&new=1`}
+                href={row.additionalUnits === null ? `/restock?sku=${encodeURIComponent(row.sku)}#in-transit` : "/restock#plan"}
                 className="flex-none rounded-full bg-primary px-3 py-2 text-[12px] font-bold text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 aria-label={`${row.additionalUnits === null ? "Review restock for" : "Restock"} ${row.name}`}
               >

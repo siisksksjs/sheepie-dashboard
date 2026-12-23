@@ -16,6 +16,7 @@ import type {
   RestockStatus,
   ShippingMode,
 } from "@/lib/types/database.types"
+import { SALES_AVERAGE_START_DAY } from "./sales-average"
 
 describe("slowestLatestLeadTime", () => {
   const arrival = (sku: string, shipping_mode: "air" | "sea", order_date: string, arrival_date: string) => ({ sku, shipping_mode, order_date, arrival_date })
@@ -501,7 +502,8 @@ describe("dashboard restock guidance integration", () => {
       ordersSource.indexOf("/**", ordersSource.indexOf("export async function getReorderRecommendations")),
     )
 
-    expect(reorderSection).toContain('const recommendationStartDay = "2026-06-01"')
+    expect(reorderSection).toContain("const recommendationStartDay = SALES_AVERAGE_START_DAY")
+    expect(SALES_AVERAGE_START_DAY).toBe("2026-06-01")
     expect(reorderSection).toContain("const recommendationEndDay = getJakartaDateOnly(new Date())")
     expect(reorderSection).toContain('.gte("entry_date", recommendationStartDay)')
     expect(reorderSection).not.toContain('const recommendationEndDay = "2026-06-04"')

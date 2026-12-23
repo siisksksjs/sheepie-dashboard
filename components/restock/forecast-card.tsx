@@ -37,7 +37,7 @@ function OrderBy({ forecast }: { forecast: Forecast }) {
   if (!orderBy || !worstOrderBy) return <p className="text-[14px] text-muted-foreground">–</p>
   return (
     <>
-      <p className="text-[14px] font-semibold">{overdue ? <Tag variant="destructive">Order now</Tag> : formatDay(orderBy)}</p>
+      <p className="text-[14px] font-semibold">{overdue ? <Tag variant="destructive">Past ideal date</Tag> : formatDay(orderBy)}</p>
       <p className="mt-0.5 text-[12.5px] text-muted-foreground">
         {overdue && `Was ${formatDay(orderBy)}. `}
         {worstOrderBy !== orderBy && `${formatDay(worstOrderBy)} if shipping is slow`}
@@ -129,8 +129,8 @@ export function ForecastCard({ items, today }: { items: ForecastItem[] | null; t
 
   return (
     <GrowSection
-      title="When to reorder"
-      note="Order-by dates leave time for shipping and a safety buffer of 14 days by sea or 7 by air. Usual speed is the average since June."
+      title="Run-out details"
+      note="Order-by dates leave time for shipping and a safety buffer of 14 days by sea or 7 by air. They do not look at the money. Usual speed is the average since June."
     >
       {items === null && <Warning>The forecast could not be loaded. Reload the page to try again.</Warning>}
       {items?.length === 0 && <Empty>Dates appear here once a product has a shipment or sales history.</Empty>}
@@ -163,7 +163,7 @@ export function ForecastCard({ items, today }: { items: ForecastItem[] | null; t
               </p>
             </div>
           )}
-          {urgent.length === 0 && <p className="text-[14px] font-semibold">Nothing needs ordering yet.</p>}
+          {urgent.length === 0 && <p className="text-[14px] font-semibold">No product is past its ideal order date or runs out before a shipment.</p>}
           <ul className="divide-y divide-primary/[0.1]">
             {[...urgent, ...(showAll ? canWait : [])].map((product) => (
               <Product key={product.item.sku} planned={product} today={today} />
@@ -171,7 +171,7 @@ export function ForecastCard({ items, today }: { items: ForecastItem[] | null; t
           </ul>
           {!single && canWait.length > 0 && (
             <Button variant="outline" size="sm" className="mt-4" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
-              {showAll ? "Show fewer" : `Show ${canWait.length} more that can wait`}
+              {showAll ? "Show fewer" : `Show ${canWait.length} more, not yet urgent`}
             </Button>
           )}
         </>
